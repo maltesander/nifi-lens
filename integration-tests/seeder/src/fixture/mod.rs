@@ -84,7 +84,7 @@ pub async fn seed(
 /// turns the value into a user-defined dynamic flowfile attribute —
 /// GenerateFlowFile then emits 0-byte flowfiles with the full payload
 /// as an attribute. The 2.8 cutoff is a conservative guess between our
-/// floor (2.6.0) and ceiling (2.9.0); revisit if we add a fixture
+/// floor (2.6.0) and ceiling (2.10.0); revisit if we add a fixture
 /// version in between.
 pub fn custom_text_property_key(version: &semver::Version) -> &'static str {
     if version.major < 2 || (version.major == 2 && version.minor < 9) {
@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn custom_text_key_uses_modern_on_ceiling() {
-        let v = semver::Version::parse("2.9.0").unwrap();
+        let v = semver::Version::parse("2.10.0").unwrap();
         assert_eq!(custom_text_property_key(&v), "Custom Text");
     }
 

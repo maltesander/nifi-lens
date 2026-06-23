@@ -1,5 +1,5 @@
 //! Live integration coverage for Remote Process Groups against the
-//! `nifilens-fixture-v8` cluster on both NiFi 2.6.0 (floor) and 2.9.0
+//! `nifilens-fixture-v8` cluster on both NiFi 2.6.0 (floor) and 2.10.0
 //! (ceiling).
 //!
 //! These tests exercise the data path — `browser_remote_process_group_detail`

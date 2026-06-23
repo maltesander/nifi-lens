@@ -1,7 +1,7 @@
 //! Live-fixture integration tests for the Browser queue listing panel.
 //!
 //! Runs via `./integration-tests/run.sh` against both the 2.6.0 floor
-//! and the 2.9.0 cluster fixture. Marked `#[ignore]` so the default
+//! and the 2.10.0 cluster fixture. Marked `#[ignore]` so the default
 //! `cargo test` skips them.
 
 use std::time::{Duration, Instant};

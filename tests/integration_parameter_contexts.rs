@@ -1,6 +1,6 @@
 //! Integration tests for the parameter-context feature. Runs against the live
 //! fixture (`./integration-tests/run.sh`) on both NiFi 2.6.0 (floor) and
-//! 2.9.0 (ceiling).
+//! 2.10.0 (ceiling).
 //!
 //! These tests exercise the data path — `parameter_context_bindings_batch`,
 //! `fetch_chain`, `browser_processor_detail` — not the TUI surface (which is

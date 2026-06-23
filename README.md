@@ -179,7 +179,7 @@ displayed data should not be trusted.
 `nifi-lens` targets Apache NiFi 2.x via `nifi-rust-client`'s `dynamic`
 feature, so one binary works against every supported minor version.
 The integration fixture exercises both ends of the support window:
-NiFi **2.6.0** (the floor — never dropped) and **2.9.0** (the
+NiFi **2.6.0** (the floor — never dropped) and **2.10.0** (the
 current ceiling). Versions in between work by API compatibility but
 are not exercised in CI; report issues against the closest tested
 version.
@@ -716,7 +716,7 @@ test `nifi-lens` against live clusters without touching production.
 ```
 
 This boots `apache/nifi:2.6.0` (standalone, port 8443), a 2-node
-`apache/nifi:2.9.0` cluster (ports 8444-8445) with ZooKeeper, and an
+`apache/nifi:2.10.0` cluster (ports 8444-8445) with ZooKeeper, and an
 `apache/nifi-registry:2.6.0` instance (port 18080) that the
 `versioned-clean` / `versioned-modified` fixture PGs are committed to
 (so the version-control drift modal has real registry data to diff
@@ -748,9 +748,9 @@ cargo run -p nifilens-fixture-seeder -- \
     --context dev-nifi-2-6-0
 cargo run -p nifilens-fixture-seeder -- \
     --config integration-tests/nifilens-config.toml \
-    --context dev-nifi-2-9-0
+    --context dev-nifi-2-10-0
 cargo run -- --config integration-tests/nifilens-config.toml \
-    --context dev-nifi-2-9-0
+    --context dev-nifi-2-10-0
 ```
 
 The seeder supports `--skip-if-seeded` for idempotent re-runs during

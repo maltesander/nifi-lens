@@ -70,9 +70,9 @@ services:
       retries: 10
       start_period: 30s
 
-  nifi-2-9-0-node1:
-    image: apache/nifi:2.9.0
-    hostname: nifi-2-9-0-node1
+  nifi-2-10-0-node1:
+    image: apache/nifi:2.10.0
+    hostname: nifi-2-10-0-node1
     entrypoint: ["/bin/sh", "/opt/nifi/scripts/nifi-entrypoint.sh"]
     ports:
       - "8444:8443"
@@ -93,7 +93,7 @@ services:
       # Clustering — env var names must match what NiFi's start.sh expects.
       # start.sh calls prop_replace with these variables AFTER our entrypoint.
       - NIFI_CLUSTER_IS_NODE=true
-      - NIFI_CLUSTER_ADDRESS=nifi-2-9-0-node1
+      - NIFI_CLUSTER_ADDRESS=nifi-2-10-0-node1
       - NIFI_CLUSTER_NODE_PROTOCOL_PORT=11443
       - NIFI_ZK_CONNECT_STRING=zookeeper:2181
       - NIFI_ELECTION_MAX_WAIT=30 secs
@@ -104,8 +104,8 @@ services:
       - ./scripts/certs/truststore.p12:/opt/nifi/nifi-current/conf/truststore.p12:ro
       - ./scripts/conf/authorizers.xml:/opt/nifi/nifi-current/conf/authorizers.xml:ro
       - ./scripts/conf/login-identity-providers.xml:/opt/nifi/nifi-current/conf/login-identity-providers.xml:ro
-      - ./scripts/nars/nifi-hadoop-libraries-nar-2.9.0.nar:/opt/nifi/nifi-current/lib/nifi-hadoop-libraries-nar-2.9.0.nar:ro
-      - ./scripts/nars/nifi-parquet-nar-2.9.0.nar:/opt/nifi/nifi-current/lib/nifi-parquet-nar-2.9.0.nar:ro
+      - ./scripts/nars/nifi-hadoop-libraries-nar-2.10.0.nar:/opt/nifi/nifi-current/lib/nifi-hadoop-libraries-nar-2.10.0.nar:ro
+      - ./scripts/nars/nifi-parquet-nar-2.10.0.nar:/opt/nifi/nifi-current/lib/nifi-parquet-nar-2.10.0.nar:ro
     healthcheck:
       # 401 from /nifi-api/access/config proves the authorizer + login-identity
       # provider beans loaded (Spring context completed); a Spring failure
@@ -118,9 +118,9 @@ services:
       retries: 18
       start_period: 300s
 
-  nifi-2-9-0-node2:
-    image: apache/nifi:2.9.0
-    hostname: nifi-2-9-0-node2
+  nifi-2-10-0-node2:
+    image: apache/nifi:2.10.0
+    hostname: nifi-2-10-0-node2
     entrypoint: ["/bin/sh", "/opt/nifi/scripts/nifi-entrypoint.sh"]
     ports:
       - "8445:8443"
@@ -140,7 +140,7 @@ services:
       - NIFI_WEB_PROXY_HOST=localhost:8443,localhost:8444,localhost:8445
       # Clustering
       - NIFI_CLUSTER_IS_NODE=true
-      - NIFI_CLUSTER_ADDRESS=nifi-2-9-0-node2
+      - NIFI_CLUSTER_ADDRESS=nifi-2-10-0-node2
       - NIFI_CLUSTER_NODE_PROTOCOL_PORT=11443
       - NIFI_ZK_CONNECT_STRING=zookeeper:2181
       - NIFI_ELECTION_MAX_WAIT=30 secs
@@ -151,8 +151,8 @@ services:
       - ./scripts/certs/truststore.p12:/opt/nifi/nifi-current/conf/truststore.p12:ro
       - ./scripts/conf/authorizers.xml:/opt/nifi/nifi-current/conf/authorizers.xml:ro
       - ./scripts/conf/login-identity-providers.xml:/opt/nifi/nifi-current/conf/login-identity-providers.xml:ro
-      - ./scripts/nars/nifi-hadoop-libraries-nar-2.9.0.nar:/opt/nifi/nifi-current/lib/nifi-hadoop-libraries-nar-2.9.0.nar:ro
-      - ./scripts/nars/nifi-parquet-nar-2.9.0.nar:/opt/nifi/nifi-current/lib/nifi-parquet-nar-2.9.0.nar:ro
+      - ./scripts/nars/nifi-hadoop-libraries-nar-2.10.0.nar:/opt/nifi/nifi-current/lib/nifi-hadoop-libraries-nar-2.10.0.nar:ro
+      - ./scripts/nars/nifi-parquet-nar-2.10.0.nar:/opt/nifi/nifi-current/lib/nifi-parquet-nar-2.10.0.nar:ro
     healthcheck:
       # 401 from /nifi-api/access/config proves the authorizer + login-identity
       # provider beans loaded (Spring context completed); a Spring failure

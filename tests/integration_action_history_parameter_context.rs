@@ -8,7 +8,7 @@
 //! `"oops"`. NiFi records that as one or more flow-config audit events
 //! against the parameter context's UUID. This test asserts that at
 //! least one such audit event exists — the precise field shape varies
-//! across NiFi 2.6.0 / 2.9.0, so the assertion is intentionally
+//! across NiFi 2.6.0 / 2.10.0, so the assertion is intentionally
 //! permissive.
 //!
 //! Gated on `#[ignore]` — run via `./integration-tests/run.sh` or
@@ -90,7 +90,7 @@ async fn integration_action_history_parameter_context_records_apply_break_event(
 
         // Stream all pages until we either find an action that mentions
         // `usd_rate` (the headline mutation) or exhaust history. NiFi
-        // 2.6.0 and 2.9.0 differ on whether the `sourceId` filter
+        // 2.6.0 and 2.10.0 differ on whether the `sourceId` filter
         // returns parameter-context audit rows; we therefore accept
         // either: a non-empty filtered history (preferred), OR a
         // matching row found in unfiltered history below.

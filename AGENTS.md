@@ -424,6 +424,11 @@ already covered there.
   `cleanup` DELETE only runs if its future is awaited to completion). The
   seeder's nuke-and-repave *does* use `wait::empty_all_connections_dynamic`
   (`cleanup.rs`) — that path needs no progress UI and runs to completion.
+  `stop_all_under_root` also ends with a best-effort
+  `wait::process_group_state_dynamic(root, Stopped)` barrier (running_count
+  → 0) so deletes don't race a still-stopping component; it deliberately
+  runs *after* the explicit S2S port walk, since `schedule_components`
+  leaves remote-access ports RUNNING and a pre-walk barrier would hang.
 - **Fuzzy Find filter** (`Shift+F`) — a leading `:`-token narrows the
   corpus before fuzzy scoring via a `QueryFilter` enum (`:proc`,
   `:pg`, `:cs`, `:conn`, `:in`, `:out`, `:rpg`, `:drift`, `:stale`,
@@ -469,7 +474,7 @@ private items — CI fails on private-link warnings. Use plain backticks.
 ### Integration test fixture
 
 `./integration-tests/run.sh` brings up the floor (NiFi 2.6.0
-standalone) and ceiling (2-node 2.9.0 cluster + ZooKeeper) versions,
+standalone) and ceiling (2-node 2.10.0 cluster + ZooKeeper) versions,
 seeds both, and runs `cargo test --test 'integration_*' -- --ignored`.
 README "Development" covers the live-dev workflow and headline failure
 narrative.
@@ -505,13 +510,26 @@ seeder handles known cases via
 
 When `nifi-rust-client` adds support for a new NiFi version:
 
-1. Update `nifi-rust-client` in the root `Cargo.toml`.
+1. Update `nifi-rust-client` in the root `Cargo.toml` **and**
+   `integration-tests/seeder/Cargo.toml` (a separate workspace-member
+   pin — a mismatch breaks the seeder build via the `nifi-lens` path
+   dep and leaves a duplicate in `Cargo.lock`).
 2. Edit `integration-tests/versions.toml`.
-3. Edit `integration-tests/docker-compose.yml`.
+3. Edit `integration-tests/docker-compose.yml` (image tags, service
+   names, `hostname`, `NIFI_CLUSTER_ADDRESS`, NAR mounts).
 4. Edit `integration-tests/nifilens-config.toml`.
 5. Edit `tests/common/versions.rs` `port_for` match arm.
 6. Run `./integration-tests/run.sh` locally to verify.
 7. Push. CI's drift check enforces steps 2–4 consistency.
+
+TLS certs need **no** manual step: `generate-certs.sh` derives its
+SAN from `versions.toml`, and `run.sh` regenerates the (gitignored)
+certs whenever the cached SAN no longer covers the current node
+hostnames. This matters because inter-node cluster TLS (port 11443)
+validates hostnames — a stale `nifi-<old>-nodeN` SAN lets the
+`curl -k` healthcheck pass while the second node silently fails to
+join (cluster stuck at 1/2). CI runners start with no cached certs,
+so only local dev hits the stale-cert case.
 
 The **floor version 2.6.0 never drops** — it stays pinned forever so
 the dynamic client is always tested against the oldest supported NiFi.

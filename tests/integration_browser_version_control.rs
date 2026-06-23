@@ -1,6 +1,6 @@
 //! Integration tests for the version-control drift feature. Runs
 //! against the live fixture (`./integration-tests/run.sh`) on both
-//! NiFi 2.6.0 (floor) and 2.9.0 (ceiling).
+//! NiFi 2.6.0 (floor) and 2.10.0 (ceiling).
 //!
 //! These tests exercise the data path — `version_information_optional`,
 //! `local_modifications` — not the UI surface (which is covered by

@@ -3,7 +3,7 @@
 //! `#[ignore]`-gated so `cargo test` alone does not touch Docker.
 //!
 //! Two paths exercised:
-//! - 2-node NiFi 2.9.0 cluster: snapshot contains both nodes with
+//! - 2-node NiFi 2.10.0 cluster: snapshot contains both nodes with
 //!   primary / coordinator roles assigned.
 //! - Standalone NiFi 2.6.0: `/controller/cluster` returns HTTP 409
 //!   which `NifiClient::cluster_nodes()` surfaces as an error (the
@@ -38,7 +38,7 @@ fn resolved_ctx(version: &str) -> ResolvedContext {
     }
 }
 
-/// 2-node 2.9.0 cluster.
+/// 2-node 2.10.0 cluster.
 ///
 /// Fetches `/controller/cluster` once against the cluster fixture.
 /// Asserts: snapshot has 2 rows, exactly one holds the Primary role,
@@ -47,22 +47,22 @@ fn resolved_ctx(version: &str) -> ResolvedContext {
 /// node's `status == Connected`.
 #[tokio::test]
 #[ignore]
-async fn integration_overview_cluster_nodes_populated_2_9_0() {
-    eprintln!("--- integration_overview_cluster_nodes_populated_2_9_0 ---");
-    let ctx = resolved_ctx("2.9.0");
+async fn integration_overview_cluster_nodes_populated_2_10_0() {
+    eprintln!("--- integration_overview_cluster_nodes_populated_2_10_0 ---");
+    let ctx = resolved_ctx("2.10.0");
     let client = NifiClient::connect(&ctx)
         .await
-        .unwrap_or_else(|e| panic!("connect to 2.9.0 failed: {e:?}"));
+        .unwrap_or_else(|e| panic!("connect to 2.10.0 failed: {e:?}"));
 
     let snap = client
         .cluster_nodes()
         .await
-        .unwrap_or_else(|e| panic!("cluster_nodes on 2.9.0 failed: {e:?}"));
+        .unwrap_or_else(|e| panic!("cluster_nodes on 2.10.0 failed: {e:?}"));
 
     assert_eq!(
         snap.rows.len(),
         2,
-        "2.9.0 fixture has 2 cluster nodes; got {} rows: {:?}",
+        "2.10.0 fixture has 2 cluster nodes; got {} rows: {:?}",
         snap.rows.len(),
         snap.rows
     );

@@ -125,7 +125,7 @@ fn hex_dump(bytes: &[u8], n: usize) -> String {
 
 /// Find the most-recent CONTENT_MODIFIED event whose input bytes still
 /// match `input_validator(...)`. Skips events whose content claim has
-/// been recycled (NiFi's content claim allocator on clustered 2.9.0
+/// been recycled (NiFi's content claim allocator on clustered 2.10.0
 /// reuses claim slots aggressively, so an old event's recorded
 /// `(claim_id, offset, length)` may now point at unrelated bytes from
 /// a sibling pipeline branch).
@@ -152,7 +152,7 @@ async fn wait_for_event(
         // output content claims pointing at distinct bytes. Filter to
         // those, then fetch the input content for each candidate and
         // accept the first one whose bytes still match the expected
-        // shape. On NiFi 2.9.0 clustered, content claims are GC'd
+        // shape. On NiFi 2.10.0 clustered, content claims are GC'd
         // aggressively under load — a CONTENT_MODIFIED event from
         // earlier in the harness run may have its claim recycled to
         // hold bytes from an unrelated pipeline.

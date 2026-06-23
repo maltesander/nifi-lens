@@ -30,7 +30,7 @@ pub async fn bootstrap_admin_policies(client: &DynamicClient) -> Result<()> {
 
     let admin_id = lookup_user_id(client, "admin").await?;
     // Node identity user — needs /site-to-site read so RPGs across the
-    // 2.6.0 ↔ 2.9.0 fixtures can complete the S2S handshake (the orders
+    // 2.6.0 ↔ 2.10.0 fixtures can complete the S2S handshake (the orders
     // RPGs target nifi-2-6-0 from both clusters, and inter-node API
     // federation also goes through this path).
     let node_id = lookup_user_id(client, "CN=localhost").await?;

@@ -20,7 +20,25 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [[ ! -f "$CERTS_DIR/keystore.p12" ]]; then
+# (Re)generate certs when they're missing OR when the cached server cert's
+# SAN no longer covers the current fixture node hostnames — e.g. after a
+# ceiling bump renamed nifi-2-9-0-node2 → nifi-2-10-0-node2. The healthcheck
+# uses `curl -k` so a stale SAN passes there, but inter-node cluster TLS
+# (port 11443) validates hostnames and a second node silently fails to join.
+need_certs=0
+if [[ ! -f "$CERTS_DIR/keystore.p12" || ! -f "$CERTS_DIR/server.crt" ]]; then
+    need_certs=1
+else
+    san="$(openssl x509 -in "$CERTS_DIR/server.crt" -noout -ext subjectAltName 2>/dev/null || true)"
+    for version in "${VERSIONS[@]}"; do
+        if ! grep -q "nifi-${version//./-}-node1" <<<"$san"; then
+            echo "--- Cached certs predate a version bump (missing nifi-${version//./-}-node1); regenerating."
+            need_certs=1
+            break
+        fi
+    done
+fi
+if [[ "$need_certs" -eq 1 ]]; then
     "$ROOT/scripts/generate-certs.sh"
 fi
 

@@ -5,7 +5,26 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CERTS_DIR="$SCRIPT_DIR/certs"
+VERSIONS_TOML="$SCRIPT_DIR/../versions.toml"
 mkdir -p "$CERTS_DIR"
+
+# Remove any prior artifacts so regeneration is idempotent — keytool's
+# -importcert appends, so re-running against an existing truststore would
+# fail on a duplicate `ca` alias.
+rm -f "$CERTS_DIR"/*.p12 "$CERTS_DIR"/*.crt "$CERTS_DIR"/*.csr \
+    "$CERTS_DIR"/*.key "$CERTS_DIR"/*.srl
+
+# Derive the server-cert SAN from versions.toml (single source of truth) so
+# a ceiling bump never leaves the cert covering stale node hostnames. For
+# each fixture version we emit every hostname form the compose file can use:
+# the standalone `nifi-<dashed>` plus the clustered `-node1` / `-node2`
+# variants. Unused forms are harmless extras.
+mapfile -t VERSIONS < <(grep -oP '"\K[0-9]+\.[0-9]+\.[0-9]+(?=")' "$VERSIONS_TOML")
+SAN="DNS:localhost,IP:127.0.0.1"
+for v in "${VERSIONS[@]}"; do
+    d="${v//./-}"
+    SAN+=",DNS:nifi-${d},DNS:nifi-${d}-node1,DNS:nifi-${d}-node2"
+done
 
 openssl req -x509 -newkey rsa:2048 -keyout "$CERTS_DIR/ca.key" \
     -out "$CERTS_DIR/ca.crt" -days 365 -nodes \
@@ -22,7 +41,7 @@ openssl req -newkey rsa:2048 -keyout "$CERTS_DIR/server.key" \
 openssl x509 -req -in "$CERTS_DIR/server.csr" \
     -CA "$CERTS_DIR/ca.crt" -CAkey "$CERTS_DIR/ca.key" \
     -CAcreateserial -out "$CERTS_DIR/server.crt" -days 365 \
-    -extfile <(printf "basicConstraints=critical,CA:false\nsubjectAltName=DNS:localhost,DNS:nifi-2-6-0,DNS:nifi-2-9-0-node1,DNS:nifi-2-9-0-node2,IP:127.0.0.1\nextendedKeyUsage=serverAuth,clientAuth") \
+    -extfile <(printf "basicConstraints=critical,CA:false\nsubjectAltName=%s\nextendedKeyUsage=serverAuth,clientAuth" "$SAN") \
     2>/dev/null
 
 openssl pkcs12 -export \

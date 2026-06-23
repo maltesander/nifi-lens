@@ -113,7 +113,7 @@ async fn integration_sparkline_status_history_returns_buckets() {
 
         // NiFi flushes the component-status repository every
         // `nifi.components.status.snapshot.frequency` (default 1 min).
-        // On the 2-node 2.9.0 cluster the first bucket can take up to a
+        // On the 2-node 2.10.0 cluster the first bucket can take up to a
         // full snapshot interval after seeding — poll instead of asserting
         // immediately.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);

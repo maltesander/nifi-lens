@@ -6,7 +6,7 @@ NARS_DIR="$ROOT/scripts/nars"
 mkdir -p "$NARS_DIR"
 
 # Versions to fetch — keep aligned with versions.toml.
-VERSIONS=(2.6.0 2.9.0)
+VERSIONS=(2.6.0 2.10.0)
 
 # NAR artifacts to download per version.
 # nifi-parquet-nar depends on nifi-hadoop-libraries-nar — both must be

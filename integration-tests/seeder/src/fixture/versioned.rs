@@ -241,7 +241,7 @@ async fn create_versioned_pg_with_pipeline(
 /// The PG's revision is fetched fresh before commit — creating
 /// processors and connections inside the PG bumps its revision past 0,
 /// and NiFi 2.6.0 strictly enforces revision match (returns 400 "not
-/// the most up-to-date revision" otherwise). 2.9.0 is more lenient,
+/// the most up-to-date revision" otherwise). 2.10.0 is more lenient,
 /// but we always send the truthful value.
 async fn commit_to_registry(
     client: &DynamicClient,
