@@ -742,6 +742,11 @@ up:
 # take several minutes to finish booting on a cold start.
 docker compose -f integration-tests/docker-compose.yml up -d --wait
 
+# The config loader refuses world-readable files; git tracks only the exec
+# bit, so a fresh checkout (or any editor rewrite) lands at 0644. `run.sh`
+# does this for you.
+chmod 0600 integration-tests/nifilens-config.toml
+
 export NIFILENS_IT_PASSWORD=adminpassword123
 cargo run -p nifilens-fixture-seeder -- \
     --config integration-tests/nifilens-config.toml \
@@ -752,6 +757,23 @@ cargo run -p nifilens-fixture-seeder -- \
 cargo run -- --config integration-tests/nifilens-config.toml \
     --context dev-nifi-2-10-0
 ```
+
+**Host name resolution (clustered context).** The Overview tab's
+per-node TLS cert check probes each cluster node at the address NiFi's
+roster reports — the in-Docker hostnames `nifi-2-10-0-node1` /
+`nifi-2-10-0-node2`, not `localhost`. Running `nifi-lens` from the host,
+add loopback entries so those names resolve; otherwise the cert check
+reports `failed to lookup address`. All containers mount the same test
+cert, so any node returns a valid chain:
+
+```text
+# /etc/hosts
+127.0.0.1 nifi-2-6-0 nifi-2-10-0-node1 nifi-2-10-0-node2
+```
+
+Keep these hostnames in sync when bumping the NiFi ceiling — a rename
+(e.g. `nifi-2-9-0-node2` → `nifi-2-10-0-node2`) leaves the old entries
+stale.
 
 The seeder supports `--skip-if-seeded` for idempotent re-runs during
 iteration. Pass `--break-after <duration>` (e.g. `5m`, `30m`) to delay
