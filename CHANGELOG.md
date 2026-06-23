@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] — 2026-06-23
+
 ### Changed
 
 - Bumped `nifi-rust-client` to 0.15, which adds dynamic support for
@@ -717,7 +719,8 @@ that landed in this tag.
   drill-in, processor thread leaderboard, and queue time-to-full
   predictions are known unshipped polish items.
 
-[Unreleased]: https://github.com/maltesander/nifi-lens/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/maltesander/nifi-lens/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/maltesander/nifi-lens/releases/tag/v0.11.0
 [0.10.0]: https://github.com/maltesander/nifi-lens/releases/tag/v0.10.0
 [0.9.0]: https://github.com/maltesander/nifi-lens/releases/tag/v0.9.0
 [0.8.1]: https://github.com/maltesander/nifi-lens/releases/tag/v0.8.1
