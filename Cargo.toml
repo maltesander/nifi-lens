@@ -26,16 +26,16 @@ path = "src/main.rs"
 [dependencies]
 apache-avro = "0.21"
 arboard = "3"
-arrow = { version = "58", default-features = false, features = ["json"] }
+arrow = { version = "59", default-features = false, features = ["json"] }
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
 directories = "6"
 futures = "0.3"
 humantime-serde = "1.1"
-nifi-rust-client = { version = "0.13", features = ["dynamic"] }
+nifi-rust-client = { version = "0.15", features = ["dynamic"] }
 nucleo = "0.5"
-parquet = { version = "58", default-features = false, features = ["arrow", "snap", "brotli", "lz4", "zstd"] }
+parquet = { version = "59", default-features = false, features = ["arrow", "snap", "brotli", "lz4", "zstd"] }
 rand = "0.10"
 ratatui = "0.30"
 regex = "1"
