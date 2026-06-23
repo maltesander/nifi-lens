@@ -152,6 +152,24 @@ async fn stop_all_under_root(client: &DynamicClient) -> Result<()> {
     // forces NiFi to tear down the internal plumbing too.
     tokio::time::sleep(Duration::from_secs(2)).await;
     stop_all_ports_recursively(client, "root").await?;
+
+    // Deterministic barrier before the caller proceeds to deletes: confirm
+    // root reports no RUNNING components. With processors stopped via
+    // schedule_components and every input/output port stopped explicitly
+    // above, the aggregate running_count should now reach zero. Best-effort
+    // (matching this module's log-and-continue philosophy): a timeout here
+    // just means a later delete pass surfaces the 409 with a clearer
+    // message, so log and continue rather than abort the whole nuke.
+    if let Err(e) = wait::process_group_state_dynamic(
+        client,
+        "root",
+        wait::ProcessGroupTargetState::Stopped,
+        wait::WaitConfig::default(),
+    )
+    .await
+    {
+        tracing::debug!(error = %e, "wait-for-root-stopped barrier timed out; continuing");
+    }
     Ok(())
 }
 
