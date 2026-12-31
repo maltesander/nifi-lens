@@ -29,10 +29,9 @@ pub fn render(frame: &mut Frame, state: &mut AppState) {
     // Compute disjoint reads up-front so the modal arm can take a
     // mutable borrow on `state.modal` without conflicting.
     let active_view = state.current_tab;
-    let content_modal_open = state.tracer.content_modal.is_some();
     if let Some(modal) = state.modal.as_mut() {
         match modal {
-            Modal::Help(hs) => help_modal::render(frame, root, active_view, content_modal_open, hs),
+            Modal::Help(hs) => help_modal::render(frame, root, active_view, hs),
             Modal::ContextSwitcher(cs) => context_switcher::render(frame, root, cs),
             Modal::ErrorDetail => render_error_detail(frame, root, state),
             Modal::FuzzyFind(fs) => {
@@ -94,25 +93,26 @@ fn render_content(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 frame,
                 area,
                 &state.browser,
-                &state.flow_index,
                 &state.bulletins.ring,
                 &state.cluster.snapshot,
                 age_warning,
                 show_node_column,
             );
-            if let Some(modal) = state.browser.version_modal.as_ref() {
+            if let Some(modal) = state.browser.version_modal.as_mut() {
                 crate::view::browser::render::version_control_modal::render(frame, area, modal);
             }
-            if let Some(modal) = state.browser.parameter_modal.as_ref() {
+            // Taken out while drawing, since it also reads the browser state.
+            if let Some(mut modal) = state.browser.parameter_modal.take() {
                 crate::view::browser::render::parameter_context_modal::render(
                     frame,
                     area,
-                    modal,
+                    &mut modal,
                     &state.browser,
                     &state.cluster.snapshot,
                 );
+                state.browser.parameter_modal = Some(modal);
             }
-            if let Some(modal) = state.browser.action_history_modal.as_ref() {
+            if let Some(modal) = state.browser.action_history_modal.as_mut() {
                 crate::view::browser::render::action_history_modal::render(frame, area, modal);
             }
             if let Some(modal) = state.browser.access_modal.as_mut() {
@@ -126,8 +126,8 @@ fn render_content(frame: &mut Frame, area: Rect, state: &mut AppState) {
             if let Some(peek) = state
                 .browser
                 .queue_listing
-                .as_ref()
-                .and_then(|l| l.peek.as_ref())
+                .as_mut()
+                .and_then(|l| l.peek.as_mut())
             {
                 crate::view::browser::render::queue_listing_peek::render_peek_modal(
                     frame, area, peek,
@@ -152,7 +152,7 @@ fn render_content(frame: &mut Frame, area: Rect, state: &mut AppState) {
 fn render_error_detail(frame: &mut Frame, area: Rect, state: &AppState) {
     use ratatui::widgets::{Clear, Paragraph};
     let text = state.error_detail.clone().unwrap_or_default();
-    let block = crate::widget::panel::Panel::new(" Error detail (e/Esc to close) ").into_block();
+    let block = crate::widget::panel::Panel::new(" Error detail (Esc to close) ").into_block();
     let p = Paragraph::new(text).block(block);
     let modal = crate::layout::center_percent(
         area,

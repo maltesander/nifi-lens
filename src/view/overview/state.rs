@@ -1,7 +1,7 @@
 //! Pure state for the Overview tab plus the `redraw_*` reducers that
 //! mirror projections out of `AppState.cluster.snapshot`.
 //!
-//! Everything here is synchronous and `no_run` safe — `ClusterStore`
+//! Everything here is synchronous and `no_run` safe, `ClusterStore`
 //! owns every network call; Overview only projects.
 
 use crate::client::{ControllerStatusSnapshot, QueueSnapshot, RootPgStatusSnapshot};
@@ -67,7 +67,7 @@ pub struct NoisyComponent {
 /// Which overview panel (if any) currently holds keyboard focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OverviewFocus {
-    /// No panel focused — default.
+    /// No panel focused: default.
     #[default]
     None,
     /// The Nodes panel is focused; row cursor = `OverviewState.nodes.selected`.
@@ -94,13 +94,13 @@ pub struct OverviewState {
     pub controller: Option<ControllerStatusSnapshot>,
     /// Latest controller-service counts, mirrored from the cluster
     /// snapshot by `redraw_components`. `None` when the CS fetch has
-    /// never succeeded — the CS row in the Components panel degrades
+    /// never succeeded. The CS row in the Components panel degrades
     /// to a "cs list unavailable" chip in that case. The renderer
     /// reads this directly.
     pub cs_counts: Option<crate::client::ControllerServiceCounts>,
     /// Latest reporting-task counts mirrored from the cluster
     /// snapshot by `redraw_components`. `None` when the endpoint
-    /// is `Loading` or has only ever failed — the renderer
+    /// is `Loading` or has only ever failed. The renderer
     /// degrades the row to "rt list unavailable" in that case.
     pub reporting_task_counts: Option<crate::client::ReportingTaskCounts>,
     pub reporting_tasks_modal:
@@ -160,10 +160,8 @@ impl OverviewState {
 }
 
 /// Mirror `controller_status` from the cluster snapshot onto
-/// `OverviewState.controller`. Called from the `ClusterChanged` arm of
-/// the main loop whenever the `ControllerStatus` endpoint updates —
-/// replacing the pre-Task-8 `apply_pg_status` path that rode the
-/// Overview worker's PG-status payload.
+/// `OverviewState.controller`. Called from
+/// the main loop whenever the `ControllerStatus` endpoint updates.
 ///
 /// Idempotent: invoking it twice with the same snapshot produces the
 /// same `state.overview.controller`. Leaves `controller` as `None` when
@@ -171,11 +169,6 @@ impl OverviewState {
 /// renderer can degrade its PG-versioning slot gracefully.
 pub(crate) fn redraw_controller_status(state: &mut crate::app::state::AppState) {
     state.overview.controller = state.cluster.snapshot.controller_status.latest().cloned();
-    // Refresh-age chip anchors off the most recent PG-level poll. Stays
-    // here (rather than on `last_pg_refresh`, which doubled as the old
-    // PG-status worker's cadence marker) so the Components panel's
-    // version-sync row reflects the same "freshness" as the rest of the
-    // panel.
     if state.overview.controller.is_some() {
         state.overview.last_pg_refresh = Some(std::time::Instant::now());
     }
@@ -183,15 +176,14 @@ pub(crate) fn redraw_controller_status(state: &mut crate::app::state::AppState) 
 
 /// Mirror `system_diagnostics` from the cluster snapshot onto
 /// `OverviewState.nodes` / `OverviewState.repositories_summary`. Called
-/// from the `ClusterChanged` arm of the main loop whenever the
-/// `SystemDiagnostics` endpoint updates — replacing the pre-Task-8
-/// `apply_system_diagnostics` path.
+/// from the main loop whenever the
+/// `SystemDiagnostics` endpoint updates.
 ///
 /// Also writes `state.cluster_summary.connected_nodes` /
 /// `.total_nodes`, which the top-bar identity strip reads. The raw
 /// `NodeDiagnostics` struct has no `status` field distinguishing
-/// connected from disconnected, so both totals equal the node count
-/// — same behavior as the pre-refactor code path in
+/// connected from disconnected, so both totals equal the node count,
+/// same behavior as the pre-refactor code path in
 /// `src/app/state/mod.rs`.
 pub(crate) fn redraw_sysdiag(state: &mut crate::app::state::AppState) {
     let Some(diag) = state.cluster.snapshot.system_diagnostics.latest() else {
@@ -217,7 +209,7 @@ pub(crate) fn redraw_sysdiag(state: &mut crate::app::state::AppState) {
 }
 
 /// Redraw path invoked when `ClusterEndpoint::ClusterNodes` changes.
-/// Idempotent — delegates to `redraw_sysdiag` which reads both endpoint
+/// Idempotent, delegates to `redraw_sysdiag` which reads both endpoint
 /// states out of `AppState.cluster.snapshot` and re-runs the join.
 /// A `ClusterNodes` update arriving before the first sysdiag converges
 /// in at most one extra redraw.
@@ -227,7 +219,7 @@ pub(crate) fn redraw_cluster_nodes(state: &mut crate::app::state::AppState) {
 
 /// Re-derive bulletin-facing Overview projections (sparkline, noisy
 /// components leaderboard) from the cluster-owned `BulletinRing`.
-/// Called from the `ClusterChanged(Bulletins)` arm in the main loop.
+/// Called from the main loop when bulletins arrive.
 ///
 /// Sparkline: rolling 15-minute bulletin-rate chart.
 ///
@@ -259,7 +251,7 @@ pub(crate) fn redraw_bulletin_projections_at(
     let ring = &state.cluster.snapshot.bulletins;
     // Nothing to do before the first successful fetch has provided a
     // meta stamp. The cluster-ring buf can still be empty with a meta
-    // (a successful fetch returned zero bulletins) — but the sparkline
+    // (a successful fetch returned zero bulletins), but the sparkline
     // anchor needs *some* wall-clock marker, which we only know after
     // the first fetch has populated the ring's meta.
     if ring.meta.is_none() {
@@ -280,9 +272,7 @@ pub(crate) fn redraw_bulletin_projections_at(
     let new_epoch = if minutes_elapsed > 0 {
         let shift = minutes_elapsed.min(SPARKLINE_MINUTES);
         overview.sparkline.rotate_left(shift);
-        for i in (SPARKLINE_MINUTES - shift)..SPARKLINE_MINUTES {
-            overview.sparkline[i] = BulletinBucket::default();
-        }
+        overview.sparkline[SPARKLINE_MINUTES - shift..].fill(BulletinBucket::default());
         epoch_secs + (minutes_elapsed as i64 * 60)
     } else {
         epoch_secs
@@ -299,10 +289,8 @@ pub(crate) fn redraw_bulletin_projections_at(
         let Some(ts) = parse_iso_seconds(&b.timestamp_iso) else {
             continue;
         };
-        let age_secs = fetched_secs - ts;
-        if age_secs < 0 {
-            continue;
-        }
+        // A clock ahead of ours counts as now.
+        let age_secs = (fetched_secs - ts).max(0);
         let minute = (age_secs / 60) as usize;
         if minute >= SPARKLINE_MINUTES {
             continue;
@@ -327,10 +315,7 @@ pub(crate) fn redraw_bulletin_projections_at(
         }
     }
 
-    // Noisy components: aggregate counts by source_id across the entire
-    // ring — unlike the pre-Task-7 implementation (per-poll snapshot),
-    // the ring already gives a bounded window, so "noisy across the
-    // current history" is the natural semantic.
+    // Noisy components: counts by source_id across the entire ring.
     use std::collections::HashMap;
     let mut by_source: HashMap<String, NoisyComponent> = HashMap::new();
     for b in ring.buf.iter() {
@@ -395,8 +380,7 @@ pub(crate) fn derive_unhealthy(
 /// mirrors `root_pg_status` into `state.overview.root_pg`, rebuilds
 /// the Unhealthy-queues leaderboard, and mirrors `controller_services`
 /// into `state.overview.cs_counts`. Called from the
-/// `AppEvent::ClusterChanged` arm in the main loop (for `RootPgStatus`
-/// and `ControllerServices`). Idempotent across repeat invocations.
+/// main loop (for `RootPgStatus` and `ControllerServices`). Idempotent across repeat invocations.
 ///
 /// Idempotent: invoking it twice with the same snapshot produces the
 /// same `state.overview.root_pg` / `state.overview.unhealthy` /
@@ -405,13 +389,13 @@ pub(crate) fn derive_unhealthy(
 /// `state.overview.cs_counts` is `Some(..)` when the cluster snapshot
 /// has observed at least one successful CS fetch (including stale
 /// `last_ok` after a subsequent failure). It is `None` while the
-/// endpoint is still `Loading` or has only ever failed — the renderer
+/// endpoint is still `Loading` or has only ever failed. The renderer
 /// treats that as "cs list unavailable". "Zero CSes" is distinct from
 /// "unavailable": a successful fetch with all zero counts still
 /// yields `Some(ControllerServiceCounts { .. })`.
 pub(crate) fn redraw_components(state: &mut crate::app::state::AppState) {
     // Mirror controller-service counts regardless of whether
-    // `root_pg_status` has landed — the two endpoints are independent.
+    // `root_pg_status` has landed. The two endpoints are independent.
     // The cluster snapshot carries a combined counts+members struct; we
     // only lift `counts` into Overview state (members are Browser-only).
     state.overview.cs_counts = state
@@ -490,7 +474,7 @@ fn avg_repo_percent(repos: &[crate::client::overview::RepoUsage]) -> u32 {
 }
 
 /// Parse an ISO-8601 / RFC-3339 timestamp into seconds since the UNIX epoch.
-/// Returns `None` if the input is empty or unparseable — the reducer then
+/// Returns `None` if the input is empty or unparseable. The reducer then
 /// silently drops that bulletin from the sparkline.
 pub(crate) fn parse_iso_seconds(s: &str) -> Option<i64> {
     if s.is_empty() {
@@ -516,8 +500,7 @@ mod tests {
 
     /// Push a `ControllerStatusSnapshot` into `state.cluster.snapshot` so
     /// `redraw_controller_status` can mirror it into
-    /// `state.overview.controller`. Replaces the pre-Task-8 path where
-    /// `controller` rode along on `OverviewPgStatusPayload`.
+    /// `state.overview.controller`.
     fn seed_controller_status(
         state: &mut crate::app::state::AppState,
         controller: ControllerStatusSnapshot,
@@ -536,8 +519,7 @@ mod tests {
 
     /// Push a `SystemDiagSnapshot` into `state.cluster.snapshot` so
     /// `redraw_sysdiag` can mirror node/repo counts into
-    /// `OverviewState`. Replaces the pre-Task-8 `OverviewPayload::SystemDiag`
-    /// arrival path.
+    /// `OverviewState`.
     fn seed_sysdiag(
         state: &mut crate::app::state::AppState,
         diag: crate::client::overview::SystemDiagSnapshot,
@@ -555,8 +537,7 @@ mod tests {
     }
 
     /// Push a `RootPgStatusSnapshot` into `state.cluster.snapshot` so
-    /// `redraw_components` can consume it. Replaces the pre-Task-3 path
-    /// where `root_pg` rode along on `OverviewPgStatusPayload`.
+    /// `redraw_components` can consume it.
     fn seed_root_pg(state: &mut crate::app::state::AppState, root_pg: RootPgStatusSnapshot) {
         use crate::cluster::snapshot::{EndpointState, FetchMeta};
         use std::time::Instant;
@@ -572,8 +553,6 @@ mod tests {
 
     /// Push a `ControllerServiceCounts` into `state.cluster.snapshot` so
     /// `redraw_components` can mirror it into `state.overview.cs_counts`.
-    /// Replaces the pre-Task-4 path where `cs_counts` rode along on
-    /// `OverviewPgStatusPayload`.
     fn seed_cs_counts(
         state: &mut crate::app::state::AppState,
         counts: crate::client::ControllerServiceCounts,
@@ -834,6 +813,17 @@ mod tests {
     }
 
     #[test]
+    fn sparkline_counts_a_bulletin_stamped_after_the_fetch() {
+        // NiFi's clock may be ahead of ours, and the anchor is the start
+        // of the request.
+        let mut state = crate::test_support::fresh_state();
+        let ahead = bulletin(1, "ERROR", "a", "2026-04-11T10:14:25Z");
+        seed_bulletins(&mut state, vec![ahead], T0);
+        redraw_bulletin_projections_at(&mut state, t0_anchor());
+        assert_eq!(state.overview.sparkline[SPARKLINE_MINUTES - 1].count, 1);
+    }
+
+    #[test]
     fn sparkline_pins_absolute_index_orientation() {
         // Pin the absolute index orientation: a bulletin aged 0s goes to
         // index SPARKLINE_MINUTES-1, nothing else. A bulletin aged
@@ -850,18 +840,18 @@ mod tests {
             1,
             "age 0s bulletin must land in the newest bucket (last index)"
         );
-        for i in 0..(SPARKLINE_MINUTES - 1) {
-            assert_eq!(
-                state.overview.sparkline[i].count, 0,
-                "non-newest buckets must be empty"
-            );
-        }
+        assert!(
+            state.overview.sparkline[..SPARKLINE_MINUTES - 1]
+                .iter()
+                .all(|bucket| bucket.count == 0),
+            "non-newest buckets must be empty"
+        );
     }
 
     #[test]
     fn sparkline_drops_bulletins_outside_window() {
         let mut state = crate::test_support::fresh_state();
-        // 30 minutes old — out of window.
+        // 30 minutes old: out of window.
         seed_bulletins(
             &mut state,
             vec![bulletin(1, "INFO", "a", "2026-04-11T09:44:22Z")],
@@ -880,7 +870,7 @@ mod tests {
 
         // Poll 1 at T0: one bulletin in the current minute. The cluster
         // ring dedups by id, so calling merge() twice with overlapping
-        // ids only stores the first occurrence — simulating NiFi's
+        // ids only stores the first occurrence, simulating NiFi's
         // after-id paging behavior.
         seed_bulletins(
             &mut state,
@@ -991,9 +981,8 @@ mod tests {
     #[test]
     fn last_bulletin_id_monotonically_advances() {
         let mut state = crate::test_support::fresh_state();
-        // Merging lower-id batches after a higher-id batch must not
-        // regress the cursor. BulletinRing::merge enforces this, so
-        // each call here mirrors production behavior.
+        // A lower id from NiFi means another node or a restart. The ring gives
+        // such a bulletin the next free id, so the cursor still moves forward.
         seed_bulletins(
             &mut state,
             vec![bulletin(5, "INFO", "a", "2026-04-11T10:14:10Z")],
@@ -1008,7 +997,7 @@ mod tests {
             T0,
         );
         redraw_bulletin_projections_at(&mut state, t0_anchor());
-        assert_eq!(state.overview.last_bulletin_id, Some(5));
+        assert_eq!(state.overview.last_bulletin_id, Some(6));
 
         seed_bulletins(
             &mut state,
@@ -1249,7 +1238,7 @@ mod tests {
     #[test]
     fn redraw_bulletin_projections_is_noop_when_ring_meta_absent() {
         let mut state = crate::test_support::fresh_state();
-        // No meta yet — cluster ring is pre-first-fetch.
+        // No meta yet: cluster ring is pre-first-fetch.
         redraw_bulletin_projections_at(&mut state, t0_anchor());
         assert!(
             state.overview.sparkline.iter().all(|b| b.count == 0),

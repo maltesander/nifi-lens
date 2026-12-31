@@ -4,9 +4,9 @@
 //! configured `--break-after` duration, then run a three-step mutation on
 //! `usd_rate` of `fixture-pc-orders`:
 //!
-//!   1. Clear value (`""`)         — "developer cleared it to start over"
-//!   2. Set to `INTERMEDIATE_USD_RATE` (`"0.95"`) — "tried a different rate"
-//!   3. Set to `BROKEN_USD_RATE` (`"oops"`)      — "left a debugging value in"
+//!   1. Clear value (`""`)        : "developer cleared it to start over"
+//!   2. Set to `INTERMEDIATE_USD_RATE` (`"0.95"`): "tried a different rate"
+//!   3. Set to `BROKEN_USD_RATE` (`"oops"`)     : "left a debugging value in"
 //!
 //! Each step is its own `submit_parameter_context_update` call so NiFi's
 //! action-history records three distinct audit entries. A 2-second pause
@@ -18,8 +18,8 @@
 
 use std::time::Duration;
 
-use nifi_rust_client::dynamic::{DynamicClient, types};
 use nifi_rust_client::wait;
+use nifi_rust_client::{NifiClient, types};
 
 use crate::error::{Result, SeederError};
 use crate::fixture::parameter_contexts::{
@@ -31,7 +31,7 @@ use crate::fixture::parameter_contexts::{
 const STEP_GAP: Duration = Duration::from_secs(2);
 
 pub async fn apply_break(
-    client: &DynamicClient,
+    client: &NifiClient,
     orders_context_id: &str,
     delay: Duration,
 ) -> Result<()> {
@@ -54,7 +54,7 @@ pub async fn apply_break(
 
     match current_value.as_deref() {
         Some(v) if v == BROKEN_USD_RATE => {
-            tracing::info!("usd_rate already at BROKEN_USD_RATE — skipping three-step break");
+            tracing::info!("usd_rate already at BROKEN_USD_RATE, skipping three-step break");
             return Ok(());
         }
         Some(v) if v == HEALTHY_USD_RATE => {
@@ -105,7 +105,7 @@ pub async fn apply_break(
 /// current revision (NiFi rejects stale revisions), so this is called once
 /// per step.
 async fn fetch_context(
-    client: &DynamicClient,
+    client: &NifiClient,
     orders_context_id: &str,
 ) -> Result<types::ParameterContextEntity> {
     client
@@ -137,12 +137,12 @@ fn read_usd_rate_value(entity: &types::ParameterContextEntity) -> Option<Option<
 
 /// Submit one parameter-context update setting `usd_rate.value = value` and
 /// wait for NiFi to apply it. The inheritance chain must be repeated on every
-/// update — a missing `inherited_parameter_contexts` field is interpreted as
+/// update. A missing `inherited_parameter_contexts` field is interpreted as
 /// "clear inheritance", which would try to remove every parameter inherited
 /// from `fixture-pc-platform` and fail with a 409 when any of those is
 /// referenced by a running component.
 async fn set_usd_rate(
-    client: &DynamicClient,
+    client: &NifiClient,
     orders_context_id: &str,
     value: &str,
     inherited: Option<&Vec<types::ParameterContextReferenceEntity>>,
@@ -191,7 +191,7 @@ async fn set_usd_rate(
         timeout: Duration::from_secs(60),
         ..Default::default()
     };
-    wait::parameter_context_update_dynamic(client, orders_context_id, &request_id, config)
+    wait::parameter_context_update(client, orders_context_id, &request_id, config)
         .await
         .map_err(|e| SeederError::Api {
             message: format!("await parameter update {orders_context_id}/{request_id}"),

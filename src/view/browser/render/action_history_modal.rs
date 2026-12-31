@@ -10,11 +10,13 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
+use unicode_width::UnicodeWidthStr;
 
 use crate::theme;
 use crate::timestamp::{format_age_secs, parse_nifi_timestamp};
 use crate::view::browser::state::action_history_modal::ActionHistoryModalState;
 use crate::widget::panel::Panel;
+use crate::widget::text::fit_to_width;
 
 const AGE_WIDTH: usize = 8;
 const MIN_USER_WIDTH: usize = 16;
@@ -31,7 +33,7 @@ struct ColumnWidths {
     stype: usize,
 }
 
-pub fn render(frame: &mut Frame, area: Rect, modal: &ActionHistoryModalState) {
+pub fn render(frame: &mut Frame, area: Rect, modal: &mut ActionHistoryModalState) {
     if crate::widget::modal::render_too_small(frame, area) {
         return;
     }
@@ -89,13 +91,13 @@ fn compute_column_widths(modal: &ActionHistoryModalState) -> ColumnWidths {
             continue;
         };
         if let Some(u) = inner.user_identity.as_deref() {
-            user = user.max(u.chars().count());
+            user = user.max(u.width());
         }
         if let Some(o) = inner.operation.as_deref() {
-            op = op.max(o.chars().count());
+            op = op.max(o.width());
         }
         if let Some(t) = inner.source_type.as_deref() {
-            stype = stype.max(t.chars().count());
+            stype = stype.max(t.width());
         }
     }
     ColumnWidths {
@@ -103,21 +105,6 @@ fn compute_column_widths(modal: &ActionHistoryModalState) -> ColumnWidths {
         user: user.min(MAX_USER_WIDTH),
         op: op.min(MAX_OP_WIDTH),
         stype: stype.min(MAX_TYPE_WIDTH),
-    }
-}
-
-/// Pad with spaces to `width`, or truncate with a trailing `…` if the
-/// value is longer than the column allows.
-fn fit_column(s: &str, width: usize) -> String {
-    let len = s.chars().count();
-    if len <= width {
-        format!("{s:<width$}")
-    } else if width <= 1 {
-        "…".chars().take(width).collect()
-    } else {
-        let mut out: String = s.chars().take(width - 1).collect();
-        out.push('…');
-        out
     }
 }
 
@@ -136,10 +123,10 @@ fn progress_chip(modal: &ActionHistoryModalState) -> Span<'_> {
 fn render_header(frame: &mut Frame, area: Rect, widths: &ColumnWidths) {
     let header = format!(
         "  {} {} {} {} source",
-        fit_column("age", widths.age),
-        fit_column("user", widths.user),
-        fit_column("op", widths.op),
-        fit_column("type", widths.stype),
+        fit_to_width("age", widths.age),
+        fit_to_width("user", widths.user),
+        fit_to_width("op", widths.op),
+        fit_to_width("type", widths.stype),
     );
     let line = Line::from(Span::styled(header, theme::muted()));
     frame.render_widget(Paragraph::new(line), area);
@@ -151,7 +138,7 @@ fn render_header(frame: &mut Frame, area: Rect, widths: &ColumnWidths) {
 fn render_body(
     frame: &mut Frame,
     area: Rect,
-    modal: &ActionHistoryModalState,
+    modal: &mut ActionHistoryModalState,
     widths: &ColumnWidths,
 ) -> usize {
     if let Some(err) = &modal.error {
@@ -202,18 +189,16 @@ fn render_body(
         lines.push(Line::from(vec![Span::styled(
             format!(
                 "  {} {} {} {} {sname}",
-                fit_column(&age, widths.age),
-                fit_column(user, widths.user),
-                fit_column(op, widths.op),
-                fit_column(stype, widths.stype),
+                fit_to_width(&age, widths.age),
+                fit_to_width(user, widths.user),
+                fit_to_width(op, widths.op),
+                fit_to_width(stype, widths.stype),
             ),
             row_style,
         )]));
         if modal.expanded_index == Some(i) {
-            // v1: expansion shows the absolute timestamp on its own
-            // line. ActionDetailsDto is empty in the OpenAPI types;
-            // richer expansion lands when upstream exposes the JSON
-            // details.
+            // The client has no fields for the action details, so this
+            // shows the absolute timestamp only.
             lines.push(Line::from(vec![
                 Span::raw("      "),
                 Span::styled("at ", theme::muted()),
@@ -222,10 +207,19 @@ fn render_body(
         }
     }
 
-    // Render with the modal's scroll offset.
-    let scroll_offset = u16::try_from(modal.cursor.offset).unwrap_or(u16::MAX);
     let content_rows = lines.len();
-    frame.render_widget(Paragraph::new(lines).scroll((scroll_offset, 0)), area);
+    let height = area.height as usize;
+    let selected = modal.cursor.selected;
+    let row = selected + usize::from(modal.expanded_index.is_some_and(|i| i < selected));
+    let scroll = &mut modal.cursor.scroll;
+    scroll.last_viewport_rows = height;
+    if modal.expanded_index == Some(selected) {
+        scroll.scroll_to_visible(row + 1);
+    }
+    scroll.scroll_to_visible(row);
+    scroll.clamp_to_content(content_rows);
+    let visible: Vec<Line> = lines.into_iter().skip(scroll.offset).take(height).collect();
+    frame.render_widget(Paragraph::new(visible), area);
     content_rows
 }
 
@@ -265,7 +259,7 @@ mod tests {
     use super::*;
     use crate::test_support::{TEST_BACKEND_WIDTH, test_backend};
     use insta::assert_snapshot;
-    use nifi_rust_client::dynamic::types::{ActionDto, ActionEntity};
+    use nifi_rust_client::types::{ActionDto, ActionEntity};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -295,10 +289,10 @@ mod tests {
     #[test]
     fn snapshot_loading() {
         let mut term = Terminal::new(test_backend(20)).unwrap();
-        let modal = ActionHistoryModalState::pending("proc-1".into(), "FetchKafka".into());
+        let mut modal = ActionHistoryModalState::pending("proc-1".into(), "FetchKafka".into());
         // pending() leaves loading=true.
         term.draw(|f| {
-            render(f, f.area(), &modal);
+            render(f, f.area(), &mut modal);
         })
         .unwrap();
         assert_snapshot!(format!("{}", term.backend()));
@@ -314,8 +308,8 @@ mod tests {
     /// **Width-stable redaction.** The age cell is rendered into a
     /// fixed [`AGE_WIDTH`] column + 1-char separator (11 chars total
     /// counted from the row's leading `"  "` indent). The regex
-    /// captures that *entire* span — leading indent, the digit/unit
-    /// value, and all trailing padding — and replaces with an 11-char
+    /// captures that *entire* span, leading indent, the digit/unit
+    /// value, and all trailing padding, and replaces with an 11-char
     /// `<AGE>` placeholder. Without this width-greedy match the
     /// replacement would shift downstream columns left or right by 1
     /// every time the digit count changes (e.g., as a fixture's age
@@ -327,9 +321,9 @@ mod tests {
     #[test]
     fn snapshot_loaded_5_actions() {
         let mut term = Terminal::new(test_backend(20)).unwrap();
-        let modal = make_modal_state(5, false);
+        let mut modal = make_modal_state(5, false);
         term.draw(|f| {
-            render(f, f.area(), &modal);
+            render(f, f.area(), &mut modal);
         })
         .unwrap();
         insta::with_settings!({ filters => age_filter() }, {
@@ -347,23 +341,12 @@ mod tests {
             a.operation = Some("Start Version Control".into());
         }
         term.draw(|f| {
-            render(f, f.area(), &modal);
+            render(f, f.area(), &mut modal);
         })
         .unwrap();
         insta::with_settings!({ filters => age_filter() }, {
             assert_snapshot!(format!("{}", term.backend()));
         });
-    }
-
-    #[test]
-    fn fit_column_pads_short_value() {
-        assert_eq!(fit_column("abc", 8), "abc     ");
-    }
-
-    #[test]
-    fn fit_column_truncates_long_value() {
-        // 4-char value into 3-cell column: 2 chars + ellipsis.
-        assert_eq!(fit_column("abcd", 3), "ab…");
     }
 
     #[test]
@@ -396,7 +379,7 @@ mod tests {
         modal.expanded_index = Some(2);
         modal.cursor.selected = 2;
         term.draw(|f| {
-            render(f, f.area(), &modal);
+            render(f, f.area(), &mut modal);
         })
         .unwrap();
         insta::with_settings!({ filters => age_filter() }, {
@@ -408,9 +391,9 @@ mod tests {
     fn snapshot_below_min_size() {
         let backend = TestBackend::new(40, 10);
         let mut term = Terminal::new(backend).unwrap();
-        let modal = make_modal_state(5, false);
+        let mut modal = make_modal_state(5, false);
         term.draw(|f| {
-            render(f, f.area(), &modal);
+            render(f, f.area(), &mut modal);
         })
         .unwrap();
         // No age column rendered in the degraded path; no filter needed.
@@ -423,10 +406,10 @@ mod tests {
         let mut modal = make_modal_state(0, false);
         modal.total = Some(0);
         term.draw(|f| {
-            render(f, f.area(), &modal);
+            render(f, f.area(), &mut modal);
         })
         .unwrap();
-        // Empty body — no rows mean no age column to redact.
+        // Empty body: no rows mean no age column to redact.
         assert_snapshot!(format!("{}", term.backend()));
     }
 
@@ -440,7 +423,7 @@ mod tests {
             ..Default::default()
         });
         term.draw(|f| {
-            render(f, f.area(), &modal);
+            render(f, f.area(), &mut modal);
         })
         .unwrap();
         insta::with_settings!({ filters => age_filter() }, {
@@ -460,10 +443,11 @@ mod tests {
             committed: true,
             current: if matches.is_empty() { None } else { Some(0) },
             matches,
+            ..Default::default()
         };
         modal.search = Some(s);
         term.draw(|f| {
-            render(f, f.area(), &modal);
+            render(f, f.area(), &mut modal);
         })
         .unwrap();
         insta::with_settings!({ filters => age_filter() }, {
@@ -495,4 +479,62 @@ mod tests {
 
     // Verify TEST_BACKEND_WIDTH is used as the standard width.
     const _: () = assert!(TEST_BACKEND_WIDTH == 100);
+
+    #[test]
+    fn cursor_stays_visible_below_the_fold() {
+        let mut term = Terminal::new(test_backend(20)).unwrap();
+        let mut modal = make_modal_state(60, false);
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
+        for _ in 0..40 {
+            modal.move_selection_down();
+        }
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
+        assert!(format!("{}", term.backend()).contains("user40"));
+    }
+
+    #[test]
+    fn expanded_row_does_not_push_the_cursor_off_screen() {
+        let mut term = Terminal::new(test_backend(20)).unwrap();
+        let mut modal = make_modal_state(60, false);
+        modal.expanded_index = Some(0);
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
+        for _ in 0..40 {
+            modal.move_selection_down();
+            term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
+        }
+        assert!(format!("{}", term.backend()).contains("user40"));
+    }
+
+    #[test]
+    fn the_cursor_follows_the_search_match() {
+        let mut modal = make_modal_state(60, false);
+        let body = modal.searchable_body();
+        let mut search = crate::widget::search::SearchState {
+            query: "user5".into(),
+            committed: true,
+            ..Default::default()
+        };
+        search.set_matches(crate::widget::search::compute_matches(&body, "user5"));
+        modal.search = Some(search);
+        modal.follow_match();
+        assert_eq!(modal.cursor.selected, 5);
+        modal.search.as_mut().unwrap().select_next();
+        modal.follow_match();
+        assert_eq!(modal.cursor.selected, 50);
+    }
+
+    #[test]
+    fn a_new_page_is_searched_too() {
+        let mut modal = make_modal_state(5, false);
+        modal.search = Some(crate::widget::search::SearchState {
+            query: "user7".into(),
+            committed: true,
+            ..Default::default()
+        });
+        let source_id = modal.source_id.clone();
+        let more = make_modal_state(10, false).actions;
+        modal.apply_page(&source_id, more, Some(10));
+        assert_eq!(modal.actions.len(), 10);
+        assert_eq!(modal.search.unwrap().matches.len(), 1);
+    }
 }

@@ -4,7 +4,7 @@
 //! `transform/UpdateRecord-fx-rate` with a permissive `filename`
 //! predicate.
 //!
-//! `#[ignore]`-gated — only runs via `./integration-tests/run.sh`,
+//! `#[ignore]`-gated, only runs via `./integration-tests/run.sh`,
 //! which boots the docker-compose fixture and seeds the headline
 //! pipeline (including the `transform/UpdateRecord-fx-rate`
 //! processor that drives the demo narrative). The test loops over
@@ -22,9 +22,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nifi_lens::client::{NifiClient, NodeKind, Predicate, ProvenanceQuery};
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 use nifi_lens::event::{AppEvent, EventsPayload, ViewPayload};
-use nifi_lens::view::events::worker::spawn_watch;
+use nifi_lens::view::events::worker::{WatchOptions, spawn_watch};
 use tokio::sync::{RwLock, mpsc};
 
 #[path = "common/mod.rs"]
@@ -87,7 +87,6 @@ async fn watch_emits_match_for_fx_rate_processor_in_fixture() {
                 username: username.clone(),
                 password: password.clone(),
             },
-            version_strategy: VersionStrategy::Closest,
             insecure_tls: false,
             ca_cert_path: Some(ca_path.clone().into()),
             proxied_entities_chain: None,
@@ -141,8 +140,11 @@ async fn watch_emits_match_for_fx_rate_processor_in_fixture() {
             narrow,
             predicate,
             None,
-            Duration::from_secs(2),
-            16,
+            WatchOptions {
+                cadence: Duration::from_secs(2),
+                detail_concurrency: 16,
+                retry_max: Duration::from_secs(60),
+            },
         );
 
         let mut got_match = false;

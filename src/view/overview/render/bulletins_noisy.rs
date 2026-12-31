@@ -81,7 +81,7 @@ fn render_bulletin_sparkline(frame: &mut Frame, area: Rect, buckets: &[BulletinB
     }
 
     // One BarGroup per visible minute with three bars (Error, Warning, Info).
-    // All bars share the same chart so they scale to a common maximum —
+    // All bars share the same chart so they scale to a common maximum,
     // this makes them grow as a unit rather than each track independently.
     //
     // bar_width: fill available space across visible groups, 3 bars each,

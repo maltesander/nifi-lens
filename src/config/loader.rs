@@ -7,7 +7,8 @@ use snafu::ResultExt;
 
 use crate::cli::Args;
 use crate::config::{
-    AuthConfig, Config, PasswordCredentials, ResolvedAuth, ResolvedContext, TokenCredentials,
+    AuthConfig, Config, Context, PasswordCredentials, ResolvedAuth, ResolvedContext,
+    TokenCredentials,
 };
 use crate::error::{
     CaCertNotFoundSnafu, ClientIdentityNotFoundSnafu, ClientIdentityReadFailedSnafu,
@@ -27,12 +28,12 @@ pub fn load(args: &Args) -> Result<(Config, ResolvedContext), NifiLensError> {
 
     let contents = std::fs::read_to_string(&path).map_err(|source| NifiLensError::Io { source })?;
     let mut config: Config =
-        toml::from_str(&contents).context(ConfigParseSnafu { path: path.clone() })?;
-
-    config.tracer = crate::config::apply_legacy_tracer_keys(config.tracer);
+        toml::from_str(&contents).map_err(|err| parse_error(&path, &contents, &err))?;
 
     validate_bulletins(&config.bulletins)?;
-    crate::config::polling::warn_if_out_of_band(&config.polling);
+    for warning in crate::config::polling::check_cadences(&mut config.polling) {
+        tracing::warn!("{warning}");
+    }
 
     let active_name = args
         .context
@@ -56,26 +57,50 @@ pub fn load(args: &Args) -> Result<(Config, ResolvedContext), NifiLensError> {
             .build()
         })?;
 
+    let resolved = resolve_context(context)?;
+
+    Ok((config, resolved))
+}
+
+/// The display text of a TOML error quotes the line it is about, which can hold
+/// a password. Report only the position and the reason.
+fn parse_error(path: &Path, contents: &str, err: &toml::de::Error) -> NifiLensError {
+    let line = err
+        .span()
+        .and_then(|span| contents.get(..span.start))
+        .map_or(1, |before| before.matches('\n').count() + 1);
+    ConfigParseSnafu {
+        path,
+        line,
+        reason: err.message(),
+    }
+    .build()
+}
+
+/// Validate one context and resolve its credentials.
+pub fn resolve_context(context: &Context) -> Result<ResolvedContext, NifiLensError> {
+    if context.version_strategy.is_some() {
+        tracing::warn!(
+            context = %context.name,
+            "version_strategy has no effect any more; delete it from the config"
+        );
+    }
+
     let auth = resolve_auth(&context.name, &context.auth)?;
-
     validate_tls(context)?;
-
     validate_proxy_urls(context)?;
 
-    let resolved = ResolvedContext {
+    Ok(ResolvedContext {
         name: context.name.clone(),
         url: context.url.clone(),
         auth,
-        version_strategy: context.version_strategy,
         insecure_tls: context.insecure_tls,
         ca_cert_path: context.ca_cert_path.clone(),
         proxied_entities_chain: context.proxied_entities_chain.clone(),
         proxy_url: context.proxy_url.clone(),
         http_proxy_url: context.http_proxy_url.clone(),
         https_proxy_url: context.https_proxy_url.clone(),
-    };
-
-    Ok((config, resolved))
+    })
 }
 
 /// Resolve the config file path. Precedence: explicit `--config`, then the
@@ -193,6 +218,9 @@ pub(crate) fn resolve_auth(
 }
 
 fn validate_tls(context: &crate::config::Context) -> Result<(), NifiLensError> {
+    if context.url.starts_with("http://") {
+        tracing::warn!(context = %context.name, "the url uses http; credentials are sent unencrypted");
+    }
     if context.insecure_tls && context.ca_cert_path.is_some() {
         tracing::warn!(context = %context.name, "insecure_tls=true; ca_cert_path is ignored");
     }
@@ -340,7 +368,7 @@ password_env = "NIFILENS_TEST_PW"
         );
         // SAFETY: set_var is unsafe in Rust 2024 edition. This test mutates
         // process env, which is racy with parallel tests touching the same
-        // var — we use a uniquely-named var to avoid collisions.
+        // var. We use a uniquely-named var to avoid collisions.
         unsafe { std::env::set_var("NIFILENS_TEST_PW", "secret-123") };
         let args = args_for(file.path(), None);
         let (_config, resolved) = load(&args).unwrap();
@@ -785,5 +813,28 @@ password = "x"
             }
             other => panic!("expected ConfigInvalid, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn parse_error_names_the_line_but_not_its_content() {
+        let file = temp_config_with("current_context = \"dev\"\npassword = \"s3cret\n");
+        let err = load(&args_for(file.path(), None)).unwrap_err().to_string();
+        assert!(err.contains("line 2"), "{err}");
+        assert!(!err.contains("s3cret"), "{err}");
+    }
+
+    #[test]
+    fn resolve_context_rejects_a_bad_proxy_url() {
+        let mut context = crate::test_support::tiny_config().contexts.remove(0);
+        context.version_strategy = Some("strict".into());
+        assert!(
+            resolve_context(&context).is_ok(),
+            "an old key must still load"
+        );
+        context.proxy_url = Some("not a url".into());
+        assert!(matches!(
+            resolve_context(&context),
+            Err(NifiLensError::ConfigInvalid { .. })
+        ));
     }
 }

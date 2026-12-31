@@ -1,4 +1,4 @@
-# Cargo deny configuration for nifi-rust-client
+# Cargo deny configuration for nifi-lens
 # Run: cargo deny check
 
 [graph]
@@ -11,9 +11,8 @@ targets = [
 [advisories]
 yanked = "deny"
 ignore = [
-    # paste is a transitive dep of parquet 58; it is unmaintained upstream
-    # but there is no safe upgrade available and it is compile-time-only.
-    { id = "RUSTSEC-2024-0436", reason = "compile-time macro, no runtime risk; no parquet upgrade available" },
+    # chrono comes in through arrow, which has no release without it yet.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained transitive dependency of arrow; no safe upgrade available" },
 ]
 
 [bans]

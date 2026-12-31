@@ -1,4 +1,4 @@
-//! sink-eu/ — bound to fixture-pc-region-eu (chain depth 3).
+//! sink-eu/: bound to fixture-pc-region-eu (chain depth 3).
 //!
 //! Stages:
 //!   in-eu (input port)
@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use nifi_rust_client::dynamic::DynamicClient;
+use nifi_rust_client::NifiClient;
 
 use crate::entities::{make_processor, props};
 use crate::error::Result;
@@ -28,7 +28,7 @@ pub struct SinkEuIds {
 }
 
 pub async fn seed(
-    client: &DynamicClient,
+    client: &NifiClient,
     orders_pg_id: &str,
     contexts: &OrdersContextIds,
     _incoming_eu_port_id: &str,
@@ -81,7 +81,7 @@ pub async fn seed(
 
     wait_for_valid(client, &tag_id, "UpdateAttribute-tag-region").await?;
     start_processor(client, &tag_id).await?;
-    // in-eu input port intentionally not started here — the parent-level
+    // in-eu input port intentionally not started here: the parent-level
     // transform/out-eu -> sink-eu/in-eu connection is wired by orders::seed
     // afterwards, which also starts every border port.
 

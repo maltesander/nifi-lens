@@ -11,7 +11,7 @@ use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 use time::OffsetDateTime;
 
-/// Snapshot emitted by the `tls_certs` fetcher — one entry per probed
+/// Snapshot emitted by the `tls_certs` fetcher, one entry per probed
 /// target (cluster node address or, on standalone NiFi, the
 /// `ctx.url` host+port). Each value is a per-node `Result` so
 /// individual probe failures don't sink the whole snapshot.
@@ -61,7 +61,7 @@ pub(crate) fn parse_cert_der(
     // the `time::OffsetDateTime` we need directly.
     let not_after = parsed.validity().not_after.to_datetime();
 
-    // Pull a single CN attribute. SAN-only certs omit CN entirely —
+    // Pull a single CN attribute. SAN-only certs omit CN entirely,
     // tolerate that gracefully.
     let subject_cn = parsed
         .subject()
@@ -77,11 +77,15 @@ pub(crate) fn parse_cert_der(
     })
 }
 
+fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
 /// Probe a single TLS endpoint. Returns the server's presented chain
 /// with per-entry `CertEntry` parsed. Uses a permissive verifier: we
 /// are not authenticating, only observing.
 ///
-/// The chain is captured from inside the verifier callback — this
+/// The chain is captured from inside the verifier callback: this
 /// works even when the handshake later fails (e.g. the server demands
 /// a client cert we don't present). Any rustls state past the
 /// verifier call is treated as best-effort.
@@ -101,7 +105,9 @@ pub async fn probe_tls(
         sink: captured.clone(),
     });
 
-    let config = ClientConfig::builder()
+    let config = ClientConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| TlsProbeError::Handshake(format!("{addr}: {e}")))?
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
@@ -111,7 +117,7 @@ pub async fn probe_tls(
         .map_err(|e| TlsProbeError::Handshake(format!("{addr}: invalid server name: {e}")))?;
 
     // Drive the handshake under the same timeout budget. Whether this
-    // returns Ok or Err is secondary — the verifier callback has
+    // returns Ok or Err is secondary: the verifier callback has
     // already captured the chain if the server sent one.
     let _ = tokio::time::timeout(timeout, connector.connect(server_name, tcp)).await;
 
@@ -196,7 +202,7 @@ impl ServerCertVerifier for CaptureVerifier {
 }
 
 impl NodeCertChain {
-    /// Minimum `not_after` across every entry in the chain — the date
+    /// Minimum `not_after` across every entry in the chain: the date
     /// that actually drives severity. Empty chain returns `None`.
     pub fn earliest_not_after(&self) -> Option<OffsetDateTime> {
         self.entries.iter().map(|e| e.not_after).min()
@@ -204,13 +210,13 @@ impl NodeCertChain {
 }
 
 /// Probe every target concurrently. Each entry is `Ok` or an
-/// individual `TlsProbeError` — the fetcher never aborts the whole
+/// individual `TlsProbeError`. The fetcher never aborts the whole
 /// snapshot on a single node's failure.
 ///
 /// Targets are typically `host:port` strings (split on the rightmost
 /// `:`; IPv6 callers should wrap the host in brackets). When a target
-/// doesn't parse — standalone NiFi's sysdiag aggregate-fallback row
-/// has the placeholder address `"Cluster (aggregate)"`, for example —
+/// doesn't parse: standalone NiFi's sysdiag aggregate-fallback row
+/// has the placeholder address `"Cluster (aggregate)"`, for example,
 /// `fallback` supplies the actual `(host, port)` to dial. The snapshot
 /// is still keyed by the original target so the reducer's join on
 /// `NodeHealthRow.node_address` continues to match.
@@ -326,7 +332,9 @@ mod probe_tests {
         let cert_der = CertificateDer::from(cert.der().to_vec());
         let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(kp.serialize_der()));
 
-        let config = ServerConfig::builder()
+        let config = ServerConfig::builder_with_provider(crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
             .unwrap();
@@ -349,6 +357,31 @@ mod probe_tests {
         });
 
         (port, na)
+    }
+
+    /// A server certificate that is not trusted gives the TLS hint, not a
+    /// generic login failure.
+    #[tokio::test]
+    async fn connecting_to_a_self_signed_server_reports_the_certificate() {
+        let (port, _) = start_test_server().await;
+        let context = crate::config::ResolvedContext {
+            name: "t".into(),
+            url: format!("https://localhost:{port}"),
+            auth: crate::config::ResolvedAuth::Token { token: "x".into() },
+            proxied_entities_chain: None,
+            insecure_tls: false,
+            ca_cert_path: None,
+            proxy_url: None,
+            http_proxy_url: None,
+            https_proxy_url: None,
+        };
+        let err = crate::client::NifiClient::connect(&context)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, crate::error::NifiLensError::TlsCertInvalid { .. }),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]
@@ -479,7 +512,7 @@ mod tests {
                 entry("Internal Root CA", ca_exp, false),
             ],
         };
-        // CA expires first — that's the date we surface.
+        // CA expires first: that's the date we surface.
         assert_eq!(chain.earliest_not_after(), Some(ca_exp));
     }
 }

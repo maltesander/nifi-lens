@@ -1,4 +1,4 @@
-//! SeederError — snafu-derived top-level error type for the seeder.
+//! SeederError: snafu-derived top-level error type for the seeder.
 
 use std::path::PathBuf;
 

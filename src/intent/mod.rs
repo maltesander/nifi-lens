@@ -13,28 +13,20 @@ use crate::event::{AppEvent, IntentOutcome};
 #[derive(Debug, Clone)]
 pub enum Intent {
     SwitchContext(String),
-    RefreshView(ViewId),
     Quit,
 
-    OpenProcessGroup(String),
     TraceFlowfile(String),
     FetchEventContent {
         event_id: i64,
+        cluster_node_id: Option<String>,
         side: ContentSide,
     },
     Goto(CrossLink),
 
     // Tracer intents.
-    CancelLineageQuery,
-    DeleteLineageQuery {
-        query_id: String,
-        cluster_node_id: Option<String>,
-    },
     LoadEventDetail {
         event_id: i64,
-    },
-    RefreshLatestEvents {
-        component_id: String,
+        cluster_node_id: Option<String>,
     },
     RefreshLineage {
         uuid: String,
@@ -45,7 +37,7 @@ pub enum Intent {
         query: crate::client::ProvenanceQuery,
     },
 
-    // Write intents — declared; dispatcher refuses unconditionally.
+    // Write intents. The dispatcher always refuses them.
     StartProcessor(String),
     StopProcessor(String),
     EnableControllerService(String),
@@ -61,22 +53,14 @@ pub enum ContentSide {
 
 #[derive(Debug, Clone)]
 pub enum CrossLink {
-    /// From Bulletins `Enter`: open Browser on the selected bulletin's
-    /// component.
+    /// Open Browser on a component, for example from Bulletins with `Enter`.
     OpenInBrowser {
         component_id: String,
         group_id: String,
     },
-    /// Tracer latest-events landing with a component-filtered query.
-    /// Superseded by [`CrossLink::GotoEvents`] for the Bulletins/Browser
-    /// `t` chord; retained for backwards compatibility and still wired
-    /// through the dispatcher.
-    TraceComponent { component_id: String },
-    /// From Bulletins/Browser `t`: open Events pre-filled with a
-    /// component-sourced query and a 15-minute time window.
+    /// Open Events with a query for a component's last 15 minutes.
     GotoEvents { component_id: String },
-    /// From Events result row `t`: open Tracer and auto-run a lineage
-    /// query on the selected event's flowfile uuid.
+    /// Open Tracer and trace the lineage of a flowfile.
     TraceByUuid { uuid: String },
     /// From Browser `p` on a PG row, or from a `#{name}` cross-link
     /// annotation: open the parameter-context modal scoped to the given
@@ -85,10 +69,7 @@ pub enum CrossLink {
         pg_id: String,
         preselect: Option<String>,
     },
-    /// From Browser/Tracer `w`: open the Events tab in watch sub-mode
-    /// pre-narrowed to the given component. Read-only. Wired by Tasks
-    /// 20 (Browser) and 21 (Tracer); main-loop apply lands with those
-    /// tasks.
+    /// From Browser or Tracer `w`: open Events in watch mode for a component.
     OpenWatch { component_id: String },
     /// From Overview reporting-tasks modal: switch to Bulletins tab and
     /// pre-filter by the reporting task's source id.
@@ -99,22 +80,16 @@ impl Intent {
     pub fn name(&self) -> &'static str {
         match self {
             Self::SwitchContext(_) => "SwitchContext",
-            Self::RefreshView(_) => "RefreshView",
             Self::Quit => "Quit",
-            Self::OpenProcessGroup(_) => "OpenProcessGroup",
             Self::TraceFlowfile(_) => "TraceFlowfile",
             Self::FetchEventContent { .. } => "FetchEventContent",
             Self::Goto(CrossLink::OpenInBrowser { .. }) => "goto Browser",
-            Self::Goto(CrossLink::TraceComponent { .. }) => "trace component",
             Self::Goto(CrossLink::GotoEvents { .. }) => "goto Events",
             Self::Goto(CrossLink::TraceByUuid { .. }) => "trace by uuid",
             Self::Goto(CrossLink::OpenParameterContextModal { .. }) => "open parameter context",
             Self::Goto(CrossLink::OpenWatch { .. }) => "open watch",
             Self::Goto(CrossLink::OpenBulletins { .. }) => "goto Bulletins",
-            Self::CancelLineageQuery => "CancelLineageQuery",
-            Self::DeleteLineageQuery { .. } => "DeleteLineageQuery",
             Self::LoadEventDetail { .. } => "LoadEventDetail",
-            Self::RefreshLatestEvents { .. } => "RefreshLatestEvents",
             Self::RefreshLineage { .. } => "RefreshLineage",
             Self::RunProvenanceQuery { .. } => "run provenance query",
             Self::StartProcessor(_) => "StartProcessor",
@@ -156,17 +131,11 @@ impl IntentDispatcher {
         }
         match intent {
             Intent::Quit => Some(Ok(IntentOutcome::Quitting)),
-            Intent::RefreshView(view) => Some(Ok(IntentOutcome::ViewRefreshed { view: *view })),
-            Intent::Goto(CrossLink::OpenInBrowser {
-                component_id,
-                group_id,
-            }) => Some(Ok(IntentOutcome::OpenInBrowserTarget {
-                component_id: component_id.clone(),
-                group_id: group_id.clone(),
-            })),
-            // TraceComponent is dispatched in `dispatch()` to spawn the
-            // latest-events worker alongside the tab switch.
-            Intent::Goto(CrossLink::TraceComponent { .. }) => None,
+            Intent::Goto(CrossLink::OpenInBrowser { component_id, .. }) => {
+                Some(Ok(IntentOutcome::OpenInBrowserTarget {
+                    component_id: component_id.clone(),
+                }))
+            }
             Intent::Goto(CrossLink::GotoEvents { component_id }) => {
                 Some(Ok(IntentOutcome::EventsLandingOn {
                     component_id: component_id.clone(),
@@ -180,19 +149,13 @@ impl IntentDispatcher {
                     preselect: preselect.clone(),
                 }))
             }
-            // OpenWatch is a read-only cross-link. The main-loop reducer
-            // switches tabs and seeds the watch session; the watch worker
-            // is spawned by `WorkerRegistry::ensure` after the tab change
-            // lands (it sees `events.watch().is_some()` and calls
-            // `spawn_watch`). No client work happens here, so the arm is
-            // pure.
+            // `WorkerRegistry::ensure` starts the watch worker after the tab
+            // change.
             Intent::Goto(CrossLink::OpenWatch { component_id }) => {
                 Some(Ok(IntentOutcome::EventsWatchLandingOn {
                     component_id: component_id.clone(),
                 }))
             }
-            // OpenBulletins switches to the Bulletins tab and pre-filters
-            // by the reporting task's source id. Pure — no client work.
             Intent::Goto(CrossLink::OpenBulletins { source_id }) => {
                 Some(Ok(IntentOutcome::BulletinsLandingOn {
                     source_id: source_id.clone(),
@@ -213,14 +176,6 @@ impl IntentDispatcher {
             Intent::SwitchContext(name) => self.switch_context(name).await,
 
             // --- Tracer intents ---
-            Intent::Goto(CrossLink::TraceComponent { component_id }) => {
-                crate::view::tracer::worker::spawn_latest_events(
-                    self.client.clone(),
-                    self.tx.clone(),
-                    component_id.clone(),
-                );
-                Ok(IntentOutcome::TracerLandingOn { component_id })
-            }
             Intent::Goto(CrossLink::TraceByUuid { uuid }) => {
                 let handle = crate::view::tracer::worker::spawn_lineage(
                     self.client.clone(),
@@ -243,16 +198,6 @@ impl IntentDispatcher {
                     abort: handle.abort_handle(),
                 })
             }
-            Intent::RefreshLatestEvents { component_id } => {
-                crate::view::tracer::worker::spawn_latest_events(
-                    self.client.clone(),
-                    self.tx.clone(),
-                    component_id,
-                );
-                Ok(IntentOutcome::ViewRefreshed {
-                    view: ViewId::Tracer,
-                })
-            }
             Intent::RefreshLineage { uuid } => {
                 let handle = crate::view::tracer::worker::spawn_lineage(
                     self.client.clone(),
@@ -264,17 +209,25 @@ impl IntentDispatcher {
                     abort: handle.abort_handle(),
                 })
             }
-            Intent::LoadEventDetail { event_id } => {
+            Intent::LoadEventDetail {
+                event_id,
+                cluster_node_id,
+            } => {
                 crate::view::tracer::worker::spawn_event_detail(
                     self.client.clone(),
                     self.tx.clone(),
                     event_id,
+                    cluster_node_id,
                 );
                 Ok(IntentOutcome::ViewRefreshed {
                     view: ViewId::Tracer,
                 })
             }
-            Intent::FetchEventContent { event_id, side } => {
+            Intent::FetchEventContent {
+                event_id,
+                cluster_node_id,
+                side,
+            } => {
                 let client_side = match side {
                     ContentSide::Input => crate::client::ContentSide::Input,
                     ContentSide::Output => crate::client::ContentSide::Output,
@@ -283,30 +236,13 @@ impl IntentDispatcher {
                     self.client.clone(),
                     self.tx.clone(),
                     event_id,
+                    cluster_node_id,
                     client_side,
                 );
                 Ok(IntentOutcome::ViewRefreshed {
                     view: ViewId::Tracer,
                 })
             }
-            Intent::DeleteLineageQuery {
-                query_id,
-                cluster_node_id,
-            } => {
-                crate::view::tracer::worker::spawn_delete_lineage(
-                    self.client.clone(),
-                    query_id,
-                    cluster_node_id,
-                );
-                Ok(IntentOutcome::ViewRefreshed {
-                    view: ViewId::Tracer,
-                })
-            }
-            Intent::CancelLineageQuery => Ok(IntentOutcome::ViewRefreshed {
-                view: ViewId::Tracer,
-            }),
-
-            // --- Events intent ---
             Intent::RunProvenanceQuery { query } => {
                 let _handle = crate::view::events::worker::spawn_query(
                     self.client.clone(),
@@ -343,20 +279,7 @@ impl IntentDispatcher {
                     .collect(),
             })?;
 
-        let auth = crate::config::loader::resolve_auth(&context.name, &context.auth)?;
-
-        let resolved = crate::config::ResolvedContext {
-            name: context.name.clone(),
-            url: context.url.clone(),
-            auth,
-            version_strategy: context.version_strategy,
-            insecure_tls: context.insecure_tls,
-            ca_cert_path: context.ca_cert_path.clone(),
-            proxied_entities_chain: context.proxied_entities_chain.clone(),
-            proxy_url: context.proxy_url.clone(),
-            http_proxy_url: context.http_proxy_url.clone(),
-            https_proxy_url: context.https_proxy_url.clone(),
-        };
+        let resolved = crate::config::loader::resolve_context(context)?;
 
         let new_context_name = resolved.name.clone();
         let new_base_url = resolved.url.clone();
@@ -386,44 +309,23 @@ mod tests {
         .expect("JumpTo must be handled by handle_pure")
         .expect("JumpTo returns Ok(...)");
         match outcome {
-            IntentOutcome::OpenInBrowserTarget {
-                component_id,
-                group_id,
-            } => {
+            IntentOutcome::OpenInBrowserTarget { component_id } => {
                 assert_eq!(component_id, "proc-1");
-                assert_eq!(group_id, crate::client::ROOT_GROUP_ID);
             }
             other => panic!("expected OpenInBrowserTarget, got {other:?}"),
         }
     }
 
     #[test]
-    fn cross_link_trace_component_not_handled_by_handle_pure() {
-        // TraceComponent is dispatched in `dispatch()` (not `handle_pure`)
-        // because it needs to spawn the latest-events worker.
-        let result = IntentDispatcher::handle_pure(&Intent::Goto(CrossLink::TraceComponent {
-            component_id: "proc-1".into(),
-        }));
-        assert!(
-            result.is_none(),
-            "TraceComponent should not be handled by handle_pure"
-        );
-    }
-
-    #[test]
     fn name_for_each_variant() {
         assert_eq!(Intent::Quit.name(), "Quit");
-        assert_eq!(Intent::RefreshView(ViewId::Overview).name(), "RefreshView");
         assert_eq!(Intent::StartProcessor("x".into()).name(), "StartProcessor");
         assert_eq!(Intent::SwitchContext("dev".into()).name(), "SwitchContext");
-        assert_eq!(
-            Intent::OpenProcessGroup("x".into()).name(),
-            "OpenProcessGroup"
-        );
         assert_eq!(Intent::TraceFlowfile("uuid".into()).name(), "TraceFlowfile");
         assert_eq!(
             Intent::FetchEventContent {
                 event_id: 1,
+                cluster_node_id: None,
                 side: ContentSide::Input
             }
             .name(),
@@ -438,31 +340,12 @@ mod tests {
             "goto Browser"
         );
         assert_eq!(
-            Intent::Goto(CrossLink::TraceComponent {
-                component_id: "x".into(),
-            })
-            .name(),
-            "trace component"
-        );
-        assert_eq!(Intent::CancelLineageQuery.name(), "CancelLineageQuery");
-        assert_eq!(
-            Intent::DeleteLineageQuery {
-                query_id: "q1".into(),
-                cluster_node_id: None,
+            Intent::LoadEventDetail {
+                event_id: 1,
+                cluster_node_id: None
             }
             .name(),
-            "DeleteLineageQuery"
-        );
-        assert_eq!(
-            Intent::LoadEventDetail { event_id: 1 }.name(),
             "LoadEventDetail"
-        );
-        assert_eq!(
-            Intent::RefreshLatestEvents {
-                component_id: "x".into()
-            }
-            .name(),
-            "RefreshLatestEvents"
         );
         assert_eq!(
             Intent::RefreshLineage { uuid: "u".into() }.name(),
@@ -505,39 +388,16 @@ mod tests {
     }
 
     #[test]
-    fn open_watch_intent_constructs_and_destructures() {
-        // Round-trip the component_id through construction + destructure.
-        let intent = Intent::Goto(CrossLink::OpenWatch {
-            component_id: "proc-watch-1".into(),
-        });
-        match intent {
-            Intent::Goto(CrossLink::OpenWatch { component_id }) => {
-                assert_eq!(component_id, "proc-watch-1");
-            }
-            other => panic!("expected Goto(CrossLink::OpenWatch), got {other:?}"),
-        }
-    }
-
-    #[test]
     fn open_watch_is_observe_only_not_write() {
-        // OpenWatch must live in the read-only set: dispatching it must
-        // never produce WriteIntentRefused.
         let intent = Intent::Goto(CrossLink::OpenWatch {
             component_id: "proc-watch-1".into(),
         });
-        assert!(!intent.is_write(), "OpenWatch must not be a write intent");
-        // handle_pure returns None for cross-links that need the main
-        // loop to apply state (mirroring TraceComponent / TraceByUuid).
-        // Crucially: it must not return Some(Err(WriteIntentRefused)).
-        let result = IntentDispatcher::handle_pure(&intent);
-        match result {
-            None => { /* expected — main loop / dispatcher fallthrough handles it */ }
-            Some(Err(NifiLensError::WriteIntentRefused { .. })) => {
-                panic!("OpenWatch was incorrectly refused as a write intent");
-            }
-            Some(Ok(_)) => { /* also acceptable — pure outcome */ }
-            Some(Err(other)) => panic!("unexpected error from handle_pure: {other:?}"),
-        }
+        assert!(!intent.is_write());
+        assert!(matches!(
+            IntentDispatcher::handle_pure(&intent),
+            Some(Ok(IntentOutcome::EventsWatchLandingOn { component_id }))
+                if component_id == "proc-watch-1"
+        ));
     }
 
     #[test]
@@ -596,13 +456,12 @@ mod tests {
         assert!(Intent::DisableControllerService("x".into()).is_write());
         assert!(Intent::EmptyQueue("x".into()).is_write());
         assert!(!Intent::Quit.is_write());
-        assert!(!Intent::RefreshView(ViewId::Overview).is_write());
         assert!(!Intent::SwitchContext("dev".into()).is_write());
-        assert!(!Intent::OpenProcessGroup("x".into()).is_write());
         assert!(!Intent::TraceFlowfile("uuid".into()).is_write());
         assert!(
             !Intent::FetchEventContent {
                 event_id: 1,
+                cluster_node_id: None,
                 side: ContentSide::Output
             }
             .is_write()
@@ -615,23 +474,9 @@ mod tests {
             .is_write()
         );
         assert!(
-            !Intent::Goto(CrossLink::TraceComponent {
-                component_id: "x".into(),
-            })
-            .is_write()
-        );
-        assert!(!Intent::CancelLineageQuery.is_write());
-        assert!(
-            !Intent::DeleteLineageQuery {
-                query_id: "q1".into(),
-                cluster_node_id: None,
-            }
-            .is_write()
-        );
-        assert!(!Intent::LoadEventDetail { event_id: 1 }.is_write());
-        assert!(
-            !Intent::RefreshLatestEvents {
-                component_id: "x".into()
+            !Intent::LoadEventDetail {
+                event_id: 1,
+                cluster_node_id: None
             }
             .is_write()
         );

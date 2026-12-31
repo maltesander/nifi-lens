@@ -5,19 +5,19 @@
 //! lineage endpoint used by Tracer). The Events tab is a cluster-wide
 //! provenance search with filters for component, flowfile UUID, and
 //! time range. All helpers map errors via `classify_or_fallback` so the
-//! UI layer only ever sees typed `NifiLensError` variants — matching the
+//! UI layer only ever sees typed `NifiLensError` variants, matching the
 //! pattern established by `src/client/tracer.rs`.
 
 use std::collections::HashMap;
 use std::time::SystemTime;
 
-use nifi_rust_client::dynamic::types::{
+use nifi_rust_client::types::{
     ProvenanceDto, ProvenanceEntity, ProvenanceRequestDto, ProvenanceSearchValueDto,
 };
 
 use crate::client::NifiClient;
 use crate::client::classify_or_fallback;
-use crate::client::tracer::{event_detail_from_dto, summary_from_dto};
+use crate::client::tracer::summary_from_dto;
 use crate::error::NifiLensError;
 
 /// Filter set for a provenance query. Empty fields mean "no filter".
@@ -201,9 +201,7 @@ impl NifiClient {
         }
 
         let mut request = ProvenanceRequestDto::default();
-        // In clustered mode NiFi rejects provenance submissions that
-        // don't name a node; DynamicClient pins this at login.
-        request.cluster_node_id = self.inner.cluster_node_id().map(String::from);
+        // Without `cluster_node_id` the query covers all nodes.
         request.end_date = query.end_time_iso.clone();
         request.incremental_results = Some(false);
         // saturating cast: u32::MAX > i32::MAX; clamp instead of panic
@@ -219,16 +217,12 @@ impl NifiClient {
         let mut prov_dto = ProvenanceDto::default();
         prov_dto.request = Some(request);
 
-        // `ProvenanceEntity` is not `#[non_exhaustive]`, so we can use a
-        // struct literal here. (`ProvenanceDto` / `ProvenanceRequestDto`
-        // / `ProvenanceSearchValueDto` above *are* non_exhaustive and
-        // must be built via `Default::default()` + field assignment.)
         let body = ProvenanceEntity {
             provenance: Some(prov_dto),
         };
 
         // NOTE: submit_provenance_request returns ProvenanceDto, not
-        // ProvenanceEntity — unlike the lineage counterpart.
+        // ProvenanceEntity: unlike the lineage counterpart.
         let prov = self
             .inner
             .provenance()
@@ -356,47 +350,6 @@ impl NifiClient {
                 })
             })
     }
-
-    /// Fetch the full event detail (including attribute map) for a
-    /// single provenance event id.
-    ///
-    /// Wraps `GET /nifi-api/provenance-events/{id}`. In clustered mode
-    /// the caller must pass the `cluster_node_id` returned with the
-    /// owning provenance query handle (the same node that emitted the
-    /// event id) — that node is the only one that can resolve the
-    /// per-node event id. Used by the watch worker, which addresses
-    /// each tail batch back to the node that produced it.
-    ///
-    /// Errors are classified via `classify_or_fallback`.
-    pub async fn fetch_provenance_event_detail(
-        &self,
-        event_id: i64,
-        cluster_node_id: Option<&str>,
-    ) -> Result<crate::client::ProvenanceEventDetail, NifiLensError> {
-        tracing::debug!(
-            context = %self.context_name(),
-            event_id,
-            cluster_node_id = ?cluster_node_id,
-            "fetching provenance event detail",
-        );
-
-        let dto = self
-            .inner
-            .provenanceevents()
-            .get_provenance_event(&event_id.to_string(), cluster_node_id)
-            .await
-            .map_err(|err| {
-                classify_or_fallback(self.context_name(), Box::new(err), |source| {
-                    NifiLensError::ProvenanceEventFetchFailed {
-                        context: self.context_name().to_string(),
-                        event_id,
-                        source,
-                    }
-                })
-            })?;
-
-        Ok(event_detail_from_dto(dto))
-    }
 }
 
 #[cfg(test)]
@@ -407,7 +360,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     /// Build a `NifiClient` pointed at the wiremock server. Mounts a
-    /// `/nifi-api/flow/about` stub (version 2.6.0) so `detect_version`
+    /// `/nifi-api/flow/about` stub (version 2.6.0) so `server_version`
     /// succeeds, mirroring the pattern used elsewhere in `src/client/`.
     async fn test_client(server: &MockServer) -> NifiClient {
         Mock::given(method("GET"))
@@ -422,9 +375,9 @@ mod tests {
 
         let inner = nifi_rust_client::NifiClientBuilder::new(&server.uri())
             .expect("builder")
-            .build_dynamic()
-            .expect("dynamic client");
-        inner.detect_version().await.expect("detect_version");
+            .build()
+            .expect("client");
+        inner.server_version().await.expect("server_version");
         let version = semver::Version::parse("2.6.0").expect("parse");
         NifiClient::from_parts(inner, "test", version)
     }
@@ -572,7 +525,7 @@ mod tests {
 
         let client = test_client(&server).await;
         let detail = client
-            .fetch_provenance_event_detail(12345, None)
+            .get_provenance_event(12345, None)
             .await
             .expect("fetch ok");
         assert_eq!(detail.summary.event_id, 12345);
@@ -591,10 +544,7 @@ mod tests {
             .mount(&server)
             .await;
         let client = test_client(&server).await;
-        let err = client
-            .fetch_provenance_event_detail(9999, None)
-            .await
-            .unwrap_err();
+        let err = client.get_provenance_event(9999, None).await.unwrap_err();
         let s = err.to_string();
         // The typed error variant produced for 404 by classify_or_fallback
         // varies by project version; either marker is acceptable evidence

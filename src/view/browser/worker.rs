@@ -1,11 +1,7 @@
 //! Browser tab detail worker.
 //!
-//! The central-cluster-store refactor retired the periodic
-//! tree-poll branch: the Browser arena is now rebuilt from
-//! `AppState.cluster.snapshot` whenever `RootPgStatus`,
-//! `ControllerServices`, or `ConnectionsByPg` updates arrive. This
-//! worker's only remaining job is servicing on-demand per-node detail
-//! fetches the reducer emits via the `detail_tx` side channel.
+//! Serves the on-demand per-node detail fetches the reducer sends over
+//! `detail_tx`. The tree itself is built from `AppState.cluster.snapshot`.
 //!
 //! Runs on the multi-thread tokio runtime; futures returned by the
 //! `NifiClient` wrapper are `Send` (asserted by `tests/send_regression.rs`).
@@ -43,39 +39,39 @@ async fn fetch_detail_once(
     req: DetailRequest,
 ) {
     use crate::client::NodeKind;
-    let guard = client.read().await;
+    let client = client.read().await.clone();
     let detail: Result<NodeDetail, NifiLensError> = match req.kind {
-        NodeKind::ProcessGroup => guard
+        NodeKind::ProcessGroup => client
             .browser_pg_detail(&req.id)
             .await
             .map(NodeDetail::ProcessGroup),
-        NodeKind::Processor => guard
+        NodeKind::Processor => client
             .browser_processor_detail(&req.id)
             .await
             .map(NodeDetail::Processor),
-        NodeKind::Connection => guard
+        NodeKind::Connection => client
             .browser_connection_detail(&req.id)
             .await
             .map(NodeDetail::Connection),
-        NodeKind::ControllerService => guard
+        NodeKind::ControllerService => client
             .browser_cs_detail(&req.id)
             .await
             .map(NodeDetail::ControllerService),
         NodeKind::InputPort => {
             let kind = crate::client::PortKind::Input;
-            guard
+            client
                 .browser_port_detail(&req.id, kind)
                 .await
                 .map(NodeDetail::Port)
         }
         NodeKind::OutputPort => {
             let kind = crate::client::PortKind::Output;
-            guard
+            client
                 .browser_port_detail(&req.id, kind)
                 .await
                 .map(NodeDetail::Port)
         }
-        NodeKind::RemoteProcessGroup => guard
+        NodeKind::RemoteProcessGroup => client
             .browser_remote_process_group_detail(&req.id)
             .await
             .map(NodeDetail::RemoteProcessGroup),
@@ -134,10 +130,10 @@ pub fn spawn_action_history_modal_fetch(
         let mut offset: u32 = 0;
         loop {
             let res = {
-                let guard = client.read().await;
+                let client = client.read().await.clone();
                 let offset_s = offset.to_string();
                 let count_s = PAGE_SIZE.to_string();
-                guard
+                client
                     .flow()
                     .query_history(
                         &offset_s,
@@ -202,7 +198,7 @@ pub fn spawn_action_history_modal_fetch(
 /// `status_history` series, emits `AppEvent::SparklineUpdate`, then
 /// sleeps `cadence` and repeats. On 404 emits
 /// `SparklineEndpointMissing` once and continues looping (the next
-/// tick may still 404 — emits are idempotent at the reducer level).
+/// tick may still 404, emits are idempotent at the reducer level).
 /// Other errors log at `warn!` and continue. Exits when aborted by
 /// the selection-change path or when the channel closes.
 pub fn spawn_sparkline_fetch_loop(
@@ -216,8 +212,8 @@ pub fn spawn_sparkline_fetch_loop(
         tracing::debug!(?kind, %id, ?cadence, "sparkline worker started");
         loop {
             let res = {
-                let guard = client.read().await;
-                crate::client::history::status_history(&guard, kind, &id).await
+                let client = client.read().await.clone();
+                crate::client::history::status_history(&client, kind, &id).await
             };
             let event = match res {
                 Ok(series) => {
@@ -256,7 +252,7 @@ pub fn spawn_sparkline_fetch_loop(
 /// Fetch identity + diff for a single PG and emit
 /// `BrowserPayload::VersionControlModalLoaded` (or `…Failed`). One-shot;
 /// no polling. Uses `futures::future::try_join` to issue both calls in
-/// parallel — both share the same `NifiLensError` so `try_join` types
+/// parallel. Both share the same `NifiLensError` so `try_join` types
 /// align without an explicit error map.
 pub fn spawn_version_control_modal_fetch(
     client: Arc<RwLock<NifiClient>>,
@@ -265,10 +261,10 @@ pub fn spawn_version_control_modal_fetch(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let res = {
-            let guard = client.read().await;
+            let client = client.read().await.clone();
             futures::future::try_join(
-                guard.version_information_optional(&pg_id),
-                guard.local_modifications(&pg_id),
+                client.version_information_optional(&pg_id),
+                client.local_modifications(&pg_id),
             )
             .await
         };
@@ -289,13 +285,13 @@ pub fn spawn_version_control_modal_fetch(
 
 /// Two-phase queue-listing worker.
 ///
-/// **Phase 1 — POST:** calls [`crate::client::queues::submit_listing_request`]
+/// **Phase 1, POST:** calls [`crate::client::queues::submit_listing_request`]
 /// to create a NiFi listing-request. On success, writes the returned
-/// `request_id` into the shared `Arc<Mutex<Option<String>>>` slot (so the
+/// `request_id` into the shared `CreatedListing` slot (so the
 /// returned [`QueueListingHandle`]'s `Drop` impl can DELETE it on cleanup),
 /// then emits [`BrowserPayload::QueueListingRequestIdAssigned`].
 ///
-/// **Phase 2 — poll:** loops on 500 ms ticks calling
+/// **Phase 2, poll:** loops on 500 ms ticks calling
 /// [`crate::client::queues::poll_listing_request`]. Each tick emits
 /// [`BrowserPayload::QueueListingProgress`]. On `finished == true` emits
 /// [`BrowserPayload::QueueListingComplete`] and returns. On
@@ -312,19 +308,16 @@ pub fn spawn_queue_listing_fetch(
     queue_id: String,
     timeout: std::time::Duration,
 ) -> QueueListingHandle {
-    let request_id_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let request_id_writer = request_id_slot.clone();
+    let created = CreatedListing::default();
+    let created_writer = created.clone();
     let q_id = queue_id.clone();
-    let client_for_worker = client.clone();
 
     let join = tokio::spawn(async move {
         let started = std::time::Instant::now();
+        let client = client.read().await.clone();
 
         // Phase 1: POST listing request.
-        let dto = {
-            let guard = client_for_worker.read().await;
-            crate::client::queues::submit_listing_request(&guard, &q_id).await
-        };
+        let dto = crate::client::queues::submit_listing_request(&client, &q_id).await;
         let dto = match dto {
             Ok(dto) => dto,
             Err(e) => {
@@ -355,8 +348,8 @@ pub fn spawn_queue_listing_fetch(
             }
         };
         // Write id so Drop can DELETE it even if we exit before completing.
-        if let Ok(mut g) = request_id_writer.lock() {
-            *g = Some(request_id.clone());
+        if let Ok(mut created) = created_writer.lock() {
+            *created = Some((client.clone(), request_id.clone()));
         }
         let _ = tx
             .send(AppEvent::Data(ViewPayload::Browser(
@@ -380,10 +373,8 @@ pub fn spawn_queue_listing_fetch(
                 return;
             }
 
-            let dto = {
-                let guard = client_for_worker.read().await;
-                crate::client::queues::poll_listing_request(&guard, &q_id, &request_id).await
-            };
+            let dto =
+                crate::client::queues::poll_listing_request(&client, &q_id, &request_id).await;
             let dto = match dto {
                 Ok(dto) => dto,
                 Err(e) => {
@@ -468,7 +459,11 @@ pub fn spawn_queue_listing_fetch(
         }
     });
 
-    QueueListingHandle::new(join, queue_id, request_id_slot, client)
+    QueueListingHandle {
+        join: Some(join),
+        queue_id,
+        created,
+    }
 }
 
 /// One-shot fetch for the per-flowfile peek modal. Emits exactly one
@@ -490,9 +485,9 @@ pub fn spawn_flowfile_peek_fetch(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let result = {
-            let guard = client.read().await;
+            let client = client.read().await.clone();
             crate::client::queues::get_flowfile(
-                &guard,
+                &client,
                 &queue_id,
                 &uuid,
                 cluster_node_id.as_deref(),
@@ -581,15 +576,14 @@ pub fn spawn_access_modal_fetch(
     current_audit: crate::cluster::AccessAuditState,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let guard = client.read().await;
+        let client = client.read().await.clone();
         let (result, audit) = crate::client::access::fetch_component_access_with_audit(
-            &guard,
+            &client,
             component_kind,
             &component_id,
             current_audit,
         )
         .await;
-        drop(guard);
         let _ = tx
             .send(AppEvent::Data(ViewPayload::Browser(
                 BrowserPayload::AccessModalLoaded {
@@ -612,8 +606,8 @@ pub fn spawn_identity_modal_fetch(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let result = {
-            let guard = client.read().await;
-            crate::client::access::fetch_identity_grants(&guard, identity_kind, &identity_id).await
+            let client = client.read().await.clone();
+            crate::client::access::fetch_identity_grants(&client, identity_kind, &identity_id).await
         };
         match result {
             Ok(result) => {
@@ -640,64 +634,35 @@ pub fn spawn_identity_modal_fetch(
     })
 }
 
-/// Owns the polling worker's `JoinHandle` plus the listing-request id
-/// once the worker has POSTed it. Drop aborts the worker and (if a
-/// request id is known) fires `DELETE /flowfile-queues/{q}/listing-requests/{r}`
-/// best-effort via `app::cleanup::spawn_cleanup`.
-///
-/// Constructed by `spawn_queue_listing_fetch`; the
-/// `new_for_test` constructor exists to exercise Drop semantics
-/// without spinning up the full polling worker.
+/// The listing request on the server, once it exists: its id, and the client that
+/// created it. After a context switch the `DELETE` still goes to that cluster.
+type CreatedListing = Arc<Mutex<Option<(NifiClient, String)>>>;
+
+/// Owns the polling worker. Drop aborts it, and deletes the listing request on
+/// the server if there is one (`app::cleanup::spawn_cleanup`, best effort).
 pub struct QueueListingHandle {
     join: Option<JoinHandle<()>>,
     queue_id: String,
-    request_id: Arc<Mutex<Option<String>>>,
-    client: Arc<RwLock<NifiClient>>,
+    created: CreatedListing,
 }
 
 impl std::fmt::Debug for QueueListingHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let request_id = self.request_id.lock().ok().and_then(|g| g.clone());
         f.debug_struct("QueueListingHandle")
             .field("queue_id", &self.queue_id)
-            .field("request_id", &request_id)
             .field("join_active", &self.join.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 impl QueueListingHandle {
-    /// Constructor for the polling worker. Called by
-    /// `spawn_queue_listing_fetch` to bind the worker handle to its
-    /// cleanup state.
-    pub(crate) fn new(
-        join: JoinHandle<()>,
-        queue_id: String,
-        request_id: Arc<Mutex<Option<String>>>,
-        client: Arc<RwLock<NifiClient>>,
-    ) -> Self {
-        Self {
-            join: Some(join),
-            queue_id,
-            request_id,
-            client,
-        }
-    }
-
-    /// Test-only constructor that skips the worker spawn. Drop behavior
-    /// is identical so the inline tests can verify DELETE semantics in
-    /// isolation from the polling logic.
-    #[doc(hidden)]
-    pub fn new_for_test(
-        queue_id: String,
-        request_id: Arc<Mutex<Option<String>>>,
-        client: Arc<RwLock<NifiClient>>,
-    ) -> Self {
+    /// A handle without a worker, to test what `Drop` does.
+    #[cfg(test)]
+    pub(crate) fn new_for_test(queue_id: &str, created: Option<(NifiClient, String)>) -> Self {
         Self {
             join: None,
-            queue_id,
-            request_id,
-            client,
+            queue_id: queue_id.to_string(),
+            created: Arc::new(Mutex::new(created)),
         }
     }
 }
@@ -707,17 +672,17 @@ impl Drop for QueueListingHandle {
         if let Some(join) = self.join.take() {
             join.abort();
         }
-        let request_id = match self.request_id.lock() {
-            Ok(g) => g.clone(),
-            Err(p) => p.into_inner().clone(),
+        let created = match self.created.lock() {
+            Ok(mut created) => created.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
         };
-        let Some(request_id) = request_id else { return };
-        let client = self.client.clone();
-        let queue_id = self.queue_id.clone();
+        let Some((client, request_id)) = created else {
+            return;
+        };
+        let queue_id = std::mem::take(&mut self.queue_id);
         crate::app::cleanup::spawn_cleanup(async move {
-            let guard = client.read().await;
             if let Err(e) =
-                crate::client::queues::cancel_listing_request(&guard, &queue_id, &request_id).await
+                crate::client::queues::cancel_listing_request(&client, &queue_id, &request_id).await
             {
                 tracing::warn!(
                     error = ?e,
@@ -740,7 +705,7 @@ mod tests {
     use crate::event::{AppEvent, BrowserPayload, ViewPayload};
 
     /// Build a `NifiClient` against the wiremock server with a stubbed
-    /// `/nifi-api/flow/about` so `detect_version` succeeds.
+    /// `/nifi-api/flow/about` so `server_version` succeeds.
     async fn test_client(server: &wiremock::MockServer) -> Arc<RwLock<NifiClient>> {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, ResponseTemplate};
@@ -753,9 +718,9 @@ mod tests {
             .await;
         let inner = nifi_rust_client::NifiClientBuilder::new(&server.uri())
             .expect("builder")
-            .build_dynamic()
-            .expect("dynamic");
-        inner.detect_version().await.expect("detect_version");
+            .build()
+            .expect("client");
+        inner.server_version().await.expect("server_version");
         let version = semver::Version::parse("2.6.0").expect("parse");
         Arc::new(RwLock::new(NifiClient::from_parts(inner, "test", version)))
     }
@@ -1044,7 +1009,6 @@ mod tests {
     /// selection-move, tab-switch, and app-shutdown.
     #[tokio::test(flavor = "current_thread")]
     async fn drop_fires_delete_when_request_id_known() {
-        use std::sync::Mutex as StdMutex;
         use std::time::Duration as StdDuration;
 
         use wiremock::matchers::{method, path};
@@ -1061,9 +1025,12 @@ mod tests {
             .await;
 
         let client = test_client(&server).await;
-        let request_id = Arc::new(StdMutex::new(Some("req-42".to_string())));
-
-        let handle = super::QueueListingHandle::new_for_test("q1".to_string(), request_id, client);
+        let creator = client.read().await.clone();
+        let handle =
+            super::QueueListingHandle::new_for_test("q1", Some((creator, "req-42".to_string())));
+        // A context switch must not send the DELETE to the new cluster.
+        let other = MockServer::start().await;
+        *client.write().await = test_client(&other).await.read().await.clone();
         drop(handle);
 
         // Give the spawn_cleanup cleanup task time to run + complete
@@ -1281,7 +1248,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        // GET always returns WAITING — never finishes.
+        // GET always returns WAITING: never finishes.
         Mock::given(method("GET"))
             .and(path(
                 "/nifi-api/flowfile-queues/q1/listing-requests/req-timeout",
@@ -1299,7 +1266,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        // DELETE — Drop fires it; no expect() cap.
+        // DELETE: Drop fires it; no expect() cap.
         Mock::given(method("DELETE"))
             .and(path(
                 "/nifi-api/flowfile-queues/q1/listing-requests/req-timeout",
@@ -1358,10 +1325,9 @@ mod tests {
     }
 
     /// When the worker hasn't recorded a request id yet (POST hasn't
-    /// returned), Drop must NOT fire DELETE — there's nothing to delete.
+    /// returned), Drop must NOT fire DELETE, there's nothing to delete.
     #[tokio::test(flavor = "current_thread")]
     async fn drop_skips_delete_before_post_returns() {
-        use std::sync::Mutex as StdMutex;
         use std::time::Duration as StdDuration;
 
         use wiremock::matchers::{method, path};
@@ -1377,10 +1343,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let client = test_client(&server).await;
-        let request_id = Arc::new(StdMutex::new(None));
-
-        let handle = super::QueueListingHandle::new_for_test("q1".to_string(), request_id, client);
+        let handle = super::QueueListingHandle::new_for_test("q1", None);
         drop(handle);
 
         for _ in 0..10 {

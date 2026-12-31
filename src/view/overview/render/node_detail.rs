@@ -1,4 +1,4 @@
-//! Overview tab node detail modal — four-quadrant dashboard.
+//! Overview tab node detail modal, four-quadrant dashboard.
 //!
 //! Layout:
 //!
@@ -57,7 +57,7 @@ pub(crate) fn render_node_detail_modal_at(
 
     // Vertical: header (2 + cert_rows) / separator (1) / top row / separator (1) / bottom row.
     // We always reserve the bottom row; when a node has no events AND
-    // has no GC data the bottom renders an empty "GC" stub — that's
+    // has no GC data the bottom renders an empty "GC" stub. That's
     // visually correct and avoids jumpy layout.
     let has_events = row
         .cluster

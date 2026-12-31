@@ -1,5 +1,7 @@
 //! Overview tab key handler.
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
 use super::{AppState, Modal, UpdateResult, ViewKeyHandler};
 
 /// Zero-sized dispatch struct for the Overview tab.
@@ -27,6 +29,41 @@ impl ViewKeyHandler for OverviewHandler {
         }
     }
 
+    fn is_text_input_focused(state: &AppState) -> bool {
+        state
+            .overview
+            .reporting_tasks_modal
+            .as_ref()
+            .is_some_and(|m| m.search.input_active)
+    }
+
+    fn blocks_app_shortcuts(state: &AppState) -> bool {
+        Self::is_text_input_focused(state)
+    }
+
+    /// Typing into the reporting-tasks filter. The list narrows on every key.
+    fn handle_text_input(state: &mut AppState, key: KeyEvent) -> Option<UpdateResult> {
+        let modal = state.overview.reporting_tasks_modal.as_mut()?;
+        match key.code {
+            KeyCode::Esc => {
+                modal.search.input_active = false;
+                modal.search.query.clear();
+            }
+            KeyCode::Enter => modal.search.input_active = false,
+            KeyCode::Backspace => {
+                modal.search.query.pop();
+            }
+            KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                modal.search.query.push(ch);
+            }
+            _ => return None,
+        }
+        if let Some(snap) = state.cluster.snapshot.reporting_tasks.latest() {
+            modal.reconcile_selection(snap);
+        }
+        Some(UpdateResult::redraw())
+    }
+
     fn handle_focus(
         state: &mut AppState,
         action: crate::input::FocusAction,
@@ -39,7 +76,6 @@ impl ViewKeyHandler for OverviewHandler {
             Some(UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -140,7 +176,7 @@ impl ViewKeyHandler for OverviewHandler {
 
 /// Computes the clipboard text for the current modal focus + cursor.
 /// Returns `None` if there's no resolvable selection or the focused row
-/// is empty. Pure function — does not touch clipboard or app state.
+/// is empty. Pure function, does not touch clipboard or app state.
 fn copy_text_for_focus(
     cluster_snapshot: &crate::cluster::snapshot::ClusterSnapshot,
     modal: &crate::view::overview::reporting_tasks_modal::ReportingTasksModalState,
@@ -251,7 +287,7 @@ fn handle_reporting_tasks_modal_verb(
             if !modal.search.query.is_empty() {
                 modal.search.query.clear();
                 if let Some(snap) = snap {
-                    modal.refilter(&snap);
+                    modal.reconcile_selection(&snap);
                 }
                 return redraw();
             }
@@ -278,7 +314,7 @@ fn handle_reporting_tasks_modal_verb(
                 return redraw();
             }
 
-            // Step 2: Detail focus — dispatch by (section, rows[idx]).
+            // Step 2: Detail focus, dispatch by (section, rows[idx]).
             let ModalFocus::Detail { idx, rows } = modal.focus else {
                 return redraw();
             };
@@ -305,7 +341,7 @@ fn handle_reporting_tasks_modal_verb(
                         ParamRefScan::Multiple => None,
                         ParamRefScan::None => return redraw(),
                     };
-                    // Reporting tasks have no owning PG — use the root PG id
+                    // Reporting tasks have no owning PG. Use the root PG id
                     // (first entry in process_group_ids, the DFS root).
                     let root_pg_id = state
                         .cluster
@@ -544,14 +580,9 @@ fn handle_reporting_tasks_modal_verb(
             modal.search.input_active = true;
             redraw()
         }
-        V::Common(CommonVerb::SearchNext) => {
-            // No-op — search is a simple text filter, not a highlight cursor.
-            redraw()
-        }
-        V::Common(CommonVerb::SearchPrev) => {
-            // No-op — search is a simple text filter, not a highlight cursor.
-            redraw()
-        }
+        // The search is a filter, so there is no next match and these are
+        // not in `OverviewReportingTasksVerb::all()`.
+        V::Common(CommonVerb::SearchNext | CommonVerb::SearchPrev) => redraw(),
 
         // ---- Refresh ----
         V::Common(CommonVerb::Refresh) => {
@@ -566,12 +597,14 @@ fn handle_reporting_tasks_modal_verb(
 #[cfg(test)]
 mod tests {
     use super::super::ViewKeyHandler;
-    use super::super::tests::{fresh_state, tiny_config};
+    use super::super::tests::{fresh_state, key, tiny_config};
+    use super::super::update;
     use super::OverviewHandler;
     use crate::app::state::{Modal, ViewId};
     use crate::client::overview::NodeHealthRow;
     use crate::input::FocusAction;
     use crate::view::overview::state::OverviewFocus;
+    use crossterm::event::{KeyCode, KeyModifiers};
 
     fn set_nodes(s: &mut crate::app::state::AppState, count: usize) {
         s.overview.nodes.nodes = (0..count)
@@ -838,9 +871,8 @@ mod tests {
         use crate::cluster::snapshot::{EndpointState, FetchMeta};
         use std::time::{Duration, Instant};
 
-        // Overview is store-only. Seeding the cluster
-        // snapshot directly and invoking the reducer mirrors what the
-        // main loop's `ClusterChanged(ControllerStatus)` arm does.
+        // Seed the snapshot and call the reducer, as the main loop does for a
+        // cluster update.
         let mut s = fresh_state();
         let _ = tiny_config();
         s.cluster.snapshot.controller_status = EndpointState::Ready {
@@ -1134,7 +1166,7 @@ mod tests {
     fn tab_clamps_row_cursor_to_new_section_row_count() {
         // Task has 3 properties and 0 bulletins. Sections =
         // [Properties, RecentBulletins]. Cursor on Properties row 2
-        // (last property). Tab moves to RecentBulletins (0 rows) — the
+        // (last property). Tab moves to RecentBulletins (0 rows). The
         // remembered rows[1] is whatever it was; we want the clamp to
         // produce 0, not stay stale.
         let mut s = fresh_state();
@@ -1539,5 +1571,54 @@ mod tests {
             Some("b"),
             "selection should clamp to last row when selected id disappears"
         );
+    }
+
+    // ---- Reporting-tasks search input ----
+
+    fn press(s: &mut crate::app::state::AppState, code: KeyCode) {
+        update(s, key(code, KeyModifiers::NONE), &tiny_config());
+    }
+
+    #[test]
+    fn typing_in_the_reporting_tasks_search_filters_the_list() {
+        let mut s = fresh_state();
+        s.current_tab = ViewId::Overview;
+        open_modal_with_tasks(
+            &mut s,
+            vec![bare_task("aa"), bare_task("bc"), bare_task("bq")],
+        );
+        press(&mut s, KeyCode::Char('/'));
+        assert!(s.text_input_is_active());
+        // `q` and `c` are bound outside the input, and must be typed here.
+        press(&mut s, KeyCode::Char('b'));
+        press(&mut s, KeyCode::Char('q'));
+        assert!(!s.should_quit);
+        let modal = s.overview.reporting_tasks_modal.as_ref().unwrap();
+        assert_eq!(modal.search.query, "bq");
+        assert_eq!(modal.filtered_indices, vec![2]);
+        assert_eq!(modal.selected_id.as_deref(), Some("bq"));
+
+        press(&mut s, KeyCode::Backspace);
+        let modal = s.overview.reporting_tasks_modal.as_ref().unwrap();
+        assert_eq!(modal.filtered_indices, vec![1, 2]);
+
+        press(&mut s, KeyCode::Enter);
+        assert!(!s.text_input_is_active());
+        let modal = s.overview.reporting_tasks_modal.as_ref().unwrap();
+        assert_eq!(modal.search.query, "b", "Enter keeps the filter");
+    }
+
+    #[test]
+    fn esc_in_the_reporting_tasks_search_clears_the_filter() {
+        let mut s = fresh_state();
+        s.current_tab = ViewId::Overview;
+        open_modal_with_tasks(&mut s, vec![bare_task("aa"), bare_task("bc")]);
+        press(&mut s, KeyCode::Char('/'));
+        press(&mut s, KeyCode::Char('b'));
+        press(&mut s, KeyCode::Esc);
+        let modal = s.overview.reporting_tasks_modal.as_ref().unwrap();
+        assert!(!modal.search.input_active);
+        assert!(modal.search.query.is_empty());
+        assert_eq!(modal.filtered_indices, vec![0, 1]);
     }
 }

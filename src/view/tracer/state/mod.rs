@@ -1,5 +1,4 @@
-// Consumed by Tasks 10–13
-//! TracerState — pure data skeleton for the Tracer tab.
+//! TracerState: pure data skeleton for the Tracer tab.
 //!
 //! The sum type `TracerMode` drives which sub-view is rendered and which
 //! key bindings are active. All fields are mutated exclusively on the UI
@@ -11,6 +10,7 @@ use tokio::task::AbortHandle;
 
 use crate::app::navigation::ListNavigation;
 use crate::client::{AttributeTriple, ContentRender, ContentSide};
+use crate::widget::text::offset_u16;
 
 use crate::event::TracerPayload;
 
@@ -44,12 +44,10 @@ impl TracerState {
     }
 
     /// Returns the component ID that currently has focus in Tracer, or `None`
-    /// when no component is selected.  In `LatestEvents` mode the view itself
-    /// carries the component; in `Lineage` mode the selected event's
-    /// `component_id` is used.
+    /// when no component is selected. In `Lineage` mode it is the component
+    /// of the selected event.
     pub fn selected_component_id(&self) -> Option<String> {
         match &self.mode {
-            TracerMode::LatestEvents(v) => Some(v.component_id.clone()),
             TracerMode::Lineage(v) => v
                 .snapshot
                 .events
@@ -69,7 +67,7 @@ impl TracerState {
     /// Used by `TracerVerb::Watch` (the `w` cross-link to the Events
     /// watch sub-mode) for both its enabled-predicate gating and its
     /// dispatch arm. Mirrors `BrowserState::selected_component_id`'s
-    /// non-empty contract — empty IDs cannot identify a component, so
+    /// non-empty contract, empty IDs cannot identify a component, so
     /// the chord is suppressed and the dispatch is a no-op.
     pub fn selected_event_component_id(&self) -> Option<String> {
         let id = self.selected_component_id()?;
@@ -79,12 +77,10 @@ impl TracerState {
     /// Returns the speaking component name for the currently-focused
     /// component in Tracer, or `None` when nothing is selected.
     /// Parallel to [`Self::selected_component_id`]:
-    /// * `LatestEvents` → `view.component_label`
     /// * `Lineage` → the selected event's `component_name`
     /// * other modes → `None`
     pub fn selected_component_label(&self) -> Option<String> {
         match &self.mode {
-            TracerMode::LatestEvents(v) => Some(v.component_label.clone()),
             TracerMode::Lineage(v) => v
                 .snapshot
                 .events
@@ -103,33 +99,15 @@ impl Default for TracerState {
 
 // ── Mode enum ────────────────────────────────────────────────────────────────
 
-/// Discriminated union of the four Tracer sub-views.
+/// Discriminated union of the Tracer sub-views.
 #[derive(Debug)]
 pub enum TracerMode {
-    /// UUID entry field — user pastes or types a flowfile UUID.
+    /// UUID entry field: user pastes or types a flowfile UUID.
     Entry(EntryState),
     /// Lineage query is being submitted / polled.
     LineageRunning(LineageRunningState),
     /// Lineage query finished; showing the event timeline.
     Lineage(Box<LineageView>),
-    /// Cross-linked from Bulletins; showing latest events for one component.
-    LatestEvents(LatestEventsView),
-}
-
-// ── Followup ─────────────────────────────────────────────────────────────────
-
-/// Side-effect requests that `apply_payload` may return to the caller.
-///
-/// These are one-shot requests that require an async operation (e.g. deleting
-/// a server-side query after it has been consumed). The app loop processes
-/// them after the state mutation.
-#[derive(Debug)]
-pub enum Followup {
-    /// Ask the server to delete a completed lineage query.
-    DeleteLineageQuery {
-        query_id: String,
-        cluster_node_id: Option<String>,
-    },
 }
 
 // ── Reducer ───────────────────────────────────────────────────────────────────
@@ -168,7 +146,7 @@ pub fn lineage_move_up(state: &mut TracerState) {
 
 /// Sets `event_detail` to [`EventDetail::Loading`] in Lineage mode.
 ///
-/// Also resets focus to [`LineageFocus::Timeline`] — the attribute
+/// Also resets focus to [`LineageFocus::Timeline`]. The attribute
 /// table doesn't exist yet.
 pub fn lineage_mark_detail_loading(state: &mut TracerState) {
     if let TracerMode::Lineage(ref mut view) = state.mode {
@@ -188,24 +166,6 @@ pub fn lineage_visible_attributes(view: &LineageView) -> Vec<&AttributeTriple> {
             .collect(),
         _ => Vec::new(),
     }
-}
-
-/// Attempts to move keyboard focus from the timeline into the attribute
-/// table. Only acts when an event detail is currently [`EventDetail::Loaded`]
-/// and has at least one visible attribute under the current diff mode.
-///
-/// Returns `true` on a successful transition, `false` otherwise (the
-/// caller can use the return value to surface an info banner).
-pub fn lineage_focus_attributes(state: &mut TracerState) -> bool {
-    if let TracerMode::Lineage(ref mut view) = state.mode
-        && matches!(view.event_detail, EventDetail::Loaded { .. })
-        && !lineage_visible_attributes(view).is_empty()
-    {
-        view.focus = LineageFocus::Attributes { row: 0 };
-        view.active_detail_tab = DetailTab::Attributes;
-        return true;
-    }
-    false
 }
 
 /// Returns keyboard focus to the timeline. Idempotent.
@@ -291,32 +251,11 @@ pub fn lineage_content_line_count(view: &LineageView) -> usize {
     }
 }
 
-/// Attempts to move keyboard focus into the content pane. Only acts
-/// when the current content pane is in [`ContentPane::Shown`] state.
-///
-/// Returns `true` on a successful transition.
-pub fn lineage_focus_content(state: &mut TracerState) -> bool {
-    if let TracerMode::Lineage(ref mut view) = state.mode
-        && let EventDetail::Loaded {
-            content: ContentPane::Shown { side, .. },
-            ..
-        } = &view.event_detail
-    {
-        view.active_detail_tab = match side {
-            ContentSide::Input => DetailTab::Input,
-            ContentSide::Output => DetailTab::Output,
-        };
-        view.focus = LineageFocus::Content { scroll: 0 };
-        return true;
-    }
-    false
-}
-
 /// Scrolls the focused content pane down by `by` lines, clamped at the
 /// last visible line. No-op unless focus is [`LineageFocus::Content`].
 pub fn lineage_content_scroll_down(state: &mut TracerState, by: u16) {
     if let TracerMode::Lineage(ref mut view) = state.mode {
-        let max = lineage_content_line_count(view).saturating_sub(1) as u16;
+        let max = offset_u16(lineage_content_line_count(view).saturating_sub(1));
         if let LineageFocus::Content { ref mut scroll } = view.focus {
             *scroll = scroll.saturating_add(by).min(max);
         }
@@ -345,7 +284,7 @@ pub fn lineage_content_scroll_home(state: &mut TracerState) {
 /// Sets the content-pane scroll to the last line (`End`).
 pub fn lineage_content_scroll_end(state: &mut TracerState) {
     if let TracerMode::Lineage(ref mut view) = state.mode {
-        let max = lineage_content_line_count(view).saturating_sub(1) as u16;
+        let max = offset_u16(lineage_content_line_count(view).saturating_sub(1));
         if let LineageFocus::Content { ref mut scroll } = view.focus {
             *scroll = max;
         }
@@ -415,67 +354,20 @@ pub fn lineage_toggle_diff_mode(state: &mut TracerState) {
     }
 }
 
-/// Returns the `event_id` of the currently selected event in Lineage mode,
-/// or `None` when not in that mode or the event list is empty.
-pub fn lineage_selected_event_id(state: &TracerState) -> Option<i64> {
-    if let TracerMode::Lineage(ref view) = state.mode {
-        view.snapshot
-            .events
-            .get(view.selected_event)
-            .map(|e| e.event_id)
-    } else {
-        None
+/// The selected event in Lineage mode. `None` in other modes, or when the list is empty.
+pub fn lineage_selected_event(
+    state: &TracerState,
+) -> Option<&crate::client::ProvenanceEventSummary> {
+    match state.mode {
+        TracerMode::Lineage(ref view) => view.snapshot.events.get(view.selected_event),
+        _ => None,
     }
 }
 
-/// Transitions to LatestEvents mode with loading=true and an empty event list.
-///
-/// `component_label` is initially set to `component_id` and updated when the
-/// first [`TracerPayload::LatestEvents`] snapshot arrives.
-pub fn start_latest_events(state: &mut TracerState, component_id: String) {
-    state.mode = TracerMode::LatestEvents(LatestEventsView {
-        component_label: component_id.clone(),
-        component_id,
-        events: Vec::new(),
-        selected: 0,
-        fetched_at: SystemTime::now(),
-        loading: true,
-    });
-    state.last_error = None;
-}
-
-/// Moves the selection down by one row in LatestEvents mode, wrapping at the end.
-pub fn latest_events_move_down(state: &mut TracerState) {
-    if let TracerMode::LatestEvents(ref mut view) = state.mode {
-        ListNavigation::move_down(view);
-    }
-}
-
-/// Moves the selection up by one row in LatestEvents mode, wrapping at the start.
-pub fn latest_events_move_up(state: &mut TracerState) {
-    if let TracerMode::LatestEvents(ref mut view) = state.mode {
-        ListNavigation::move_up(view);
-    }
-}
-
-/// Returns the `flow_file_uuid` of the currently selected row in LatestEvents mode,
-/// or `None` when not in that mode or the event list is empty.
-pub fn latest_events_selected_uuid(state: &TracerState) -> Option<String> {
-    if let TracerMode::LatestEvents(ref view) = state.mode {
-        view.events
-            .get(view.selected)
-            .map(|e| e.flow_file_uuid.clone())
-    } else {
-        None
-    }
-}
-
-/// Transitions from Entry to LineageRunning with an empty query_id.
+/// Transitions from Entry to LineageRunning.
 pub fn start_lineage(state: &mut TracerState, uuid: String, abort: Option<AbortHandle>) {
     state.mode = TracerMode::LineageRunning(LineageRunningState {
         uuid,
-        query_id: String::new(),
-        cluster_node_id: None,
         percent: 0,
         started_at: SystemTime::now(),
         abort,
@@ -483,70 +375,39 @@ pub fn start_lineage(state: &mut TracerState, uuid: String, abort: Option<AbortH
     state.last_error = None;
 }
 
-/// Cancels a running lineage query, returning to Entry mode.
-///
-/// If a query_id has been received, emits a [`Followup::DeleteLineageQuery`]
-/// so the caller can clean it up on the server.
-pub fn cancel_lineage(state: &mut TracerState) -> Option<Followup> {
-    let mut followup = None;
-    if let TracerMode::LineageRunning(LineageRunningState {
-        query_id,
-        cluster_node_id,
-        abort,
-        ..
-    }) = &mut state.mode
+/// Cancels a running lineage query, returning to Entry mode. The worker deletes
+/// its queries on the server when it is aborted.
+pub fn cancel_lineage(state: &mut TracerState) {
+    if let TracerMode::LineageRunning(running) = &mut state.mode
+        && let Some(handle) = running.abort.take()
     {
-        if let Some(handle) = abort.take() {
-            handle.abort();
-        }
-        if !query_id.is_empty() {
-            followup = Some(Followup::DeleteLineageQuery {
-                query_id: std::mem::take(query_id),
-                cluster_node_id: cluster_node_id.take(),
-            });
-        }
+        handle.abort();
     }
     state.mode = TracerMode::Entry(EntryState::default());
-    followup
+}
+
+/// True while the lineage of `uuid` is loading. Answers for another flowfile are
+/// late and get dropped.
+fn is_loading_lineage(state: &TracerState, uuid: &str) -> bool {
+    matches!(&state.mode, TracerMode::LineageRunning(running) if running.uuid == uuid)
 }
 
 /// Folds a [`TracerPayload`] into `state`.
-///
-/// Returns an optional [`Followup`] when an async side-effect is needed.
-pub fn apply_payload(state: &mut TracerState, payload: TracerPayload) -> Option<Followup> {
+pub fn apply_payload(state: &mut TracerState, payload: TracerPayload) {
     match payload {
-        TracerPayload::LineageSubmitted {
-            uuid,
-            query_id,
-            cluster_node_id,
-        } => {
+        TracerPayload::LineagePartial { uuid, percent } => {
             if let TracerMode::LineageRunning(ref mut running) = state.mode
                 && running.uuid == uuid
-                && running.query_id.is_empty()
-            {
-                running.query_id = query_id;
-                running.cluster_node_id = cluster_node_id;
-            }
-            None
-        }
-        TracerPayload::LineagePartial { query_id, percent } => {
-            if let TracerMode::LineageRunning(ref mut running) = state.mode
-                && (running.query_id == query_id || running.query_id.is_empty())
             {
                 running.percent = percent;
             }
-            None
         }
         TracerPayload::LineageDone {
             uuid,
-            query_id,
             snapshot,
             fetched_at,
         } => {
-            if let TracerMode::LineageRunning(ref running) = state.mode
-                && (running.query_id == query_id || running.query_id.is_empty())
-            {
-                let cluster_node_id = running.cluster_node_id.clone();
+            if is_loading_lineage(state, &uuid) {
                 state.mode = TracerMode::Lineage(Box::new(LineageView {
                     uuid,
                     snapshot,
@@ -558,71 +419,36 @@ pub fn apply_payload(state: &mut TracerState, payload: TracerPayload) -> Option<
                     focus: LineageFocus::default(),
                     active_detail_tab: DetailTab::default(),
                 }));
-                return Some(Followup::DeleteLineageQuery {
-                    query_id,
-                    cluster_node_id,
-                });
             }
-            // Stale query_id — still emit delete so it gets cleaned up.
-            // No cluster_node_id available for stale queries.
-            Some(Followup::DeleteLineageQuery {
-                query_id,
-                cluster_node_id: None,
-            })
         }
-        TracerPayload::LineageFailed {
-            query_id, error, ..
-        } => {
-            if let TracerMode::LineageRunning(ref running) = state.mode
-                && (running.query_id == query_id || running.query_id.is_empty())
-            {
+        TracerPayload::LineageFailed { uuid, error } => {
+            if is_loading_lineage(state, &uuid) {
                 state.last_error = Some(error);
                 state.mode = TracerMode::Entry(EntryState::default());
             }
-            None
         }
-        TracerPayload::LatestEvents(snap) => {
-            if let TracerMode::LatestEvents(ref mut view) = state.mode
-                && view.component_id == snap.component_id
-            {
-                view.component_label = snap.component_label;
-                view.events = snap.events;
-                view.fetched_at = snap.fetched_at;
-                view.loading = false;
-            }
-            None
-        }
-        TracerPayload::LatestEventsFailed {
-            component_id,
-            error,
-        } => {
-            if let TracerMode::LatestEvents(ref mut view) = state.mode
-                && view.component_id == component_id
-            {
-                view.loading = false;
-                state.last_error = Some(error);
-            }
-            None
-        }
-        TracerPayload::EventDetail { event_id, detail } => {
+        TracerPayload::EventDetail { detail, .. } => {
             if let TracerMode::Lineage(ref mut view) = state.mode {
-                // Always cache — used to enrich all timeline rows with
+                // Always cache, to enrich all timeline rows with
                 // attribute-change and content indicators as the user scrolls.
-                view.loaded_details.insert(event_id, (*detail).clone());
+                let key = (
+                    detail.summary.event_id,
+                    detail.summary.cluster_node_id.clone(),
+                );
+                view.loaded_details.insert(key, (*detail).clone());
 
-                let selected_id = view
+                if view
                     .snapshot
                     .events
                     .get(view.selected_event)
-                    .map(|e| e.event_id);
-                if selected_id == Some(event_id) {
+                    .is_some_and(|e| e.is_same_event(&detail.summary))
+                {
                     view.event_detail = EventDetail::Loaded {
                         event: detail,
                         content: ContentPane::default(),
                     };
                 }
             }
-            None
         }
         TracerPayload::EventDetailFailed { event_id, error } => {
             if let TracerMode::Lineage(ref mut view) = state.mode {
@@ -636,7 +462,6 @@ pub fn apply_payload(state: &mut TracerState, payload: TracerPayload) -> Option<
                     view.focus = LineageFocus::Timeline;
                 }
             }
-            None
         }
         TracerPayload::Content(snap) => {
             if let TracerMode::Lineage(ref mut view) = state.mode
@@ -653,12 +478,11 @@ pub fn apply_payload(state: &mut TracerState, payload: TracerPayload) -> Option<
                     truncated: snap.truncated,
                 };
                 // Reset scroll if the user was already focused on the
-                // content pane — the new payload replaces the old.
+                // content pane. The new payload replaces the old.
                 if let LineageFocus::Content { ref mut scroll } = view.focus {
                     *scroll = 0;
                 }
             }
-            None
         }
         TracerPayload::ContentFailed {
             event_id,
@@ -674,16 +498,15 @@ pub fn apply_payload(state: &mut TracerState, payload: TracerPayload) -> Option<
             {
                 *content = ContentPane::Failed(error);
             }
-            None
         }
-        TracerPayload::ContentSaved { .. } => None,
-        TracerPayload::ContentSaveFailed { .. } => None,
-        TracerPayload::ModalChunk { .. } => None,
-        TracerPayload::ModalChunkFailed { .. } => None,
+        TracerPayload::ContentSaved { .. } => {}
+        TracerPayload::ContentSaveFailed { .. } => {}
+        TracerPayload::ModalChunk { .. } => {}
+        TracerPayload::ModalChunkFailed { .. } => {}
         // Handled upstream in state/mod.rs before reaching apply_payload.
-        TracerPayload::ContentDecoded { .. } => None,
-        TracerPayload::JsonPrettyPrinted { .. } => None,
-        TracerPayload::DiffCacheBuilt { .. } => None,
+        TracerPayload::ContentDecoded { .. } => {}
+        TracerPayload::JsonPrettyPrinted { .. } => {}
+        TracerPayload::DiffCacheBuilt { .. } => {}
     }
 }
 

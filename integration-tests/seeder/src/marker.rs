@@ -3,7 +3,7 @@
 //! presence means the cluster already holds the current fixture version
 //! and `--skip-if-seeded` can short-circuit.
 
-use nifi_rust_client::dynamic::DynamicClient;
+use nifi_rust_client::NifiClient;
 
 use crate::error::{Result, SeederError};
 
@@ -14,7 +14,7 @@ pub const FIXTURE_MARKER_NAME: &str = "nifilens-fixture-v8";
 
 /// Returns `Some(pg_id)` if the marker PG exists as a direct child of
 /// root, `None` otherwise.
-pub async fn find_marker(client: &DynamicClient) -> Result<Option<String>> {
+pub async fn find_marker(client: &NifiClient) -> Result<Option<String>> {
     let entity = client
         .processgroups()
         .get_process_groups("root")

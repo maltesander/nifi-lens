@@ -16,7 +16,7 @@ pub(crate) use hints::modal_hints_for_test;
 
 use std::time::Instant;
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use semver::Version;
 
 use crate::NifiLensError;
@@ -49,7 +49,7 @@ pub(crate) trait ViewKeyHandler {
     ) -> Option<UpdateResult>;
 
     /// The single "most natural cross-link" for the current selection,
-    /// used by Rule 1a (Enter-fallback). Default: none.
+    /// followed when `handle_focus` ignores Enter. Default: none.
     fn default_cross_link(_state: &AppState) -> Option<crate::input::GoTarget> {
         None
     }
@@ -61,14 +61,13 @@ pub(crate) trait ViewKeyHandler {
         false
     }
 
-    /// True when app-level shortcuts (F1-F5 tab switch, `?` help, `:`
-    /// context switcher, `f` fuzzy find) must be suppressed because the
-    /// user is actively typing into a modal-style input bar.
+    /// True when app-level shortcuts (F1-F5, `?`, `g`, Shift+K, Shift+F)
+    /// must not fire because the user is typing.
     ///
     /// This is a strict subset of [`Self::is_text_input_focused`]:
     /// Bulletins' filter bar and Events' filter edit both capture chars
     /// *and* block global shortcuts, but Tracer's Entry (UUID input)
-    /// captures chars without blocking — the user still needs F1-F5 to
+    /// captures chars without blocking. The user still needs F1-F5 to
     /// leave the tab from the default Entry screen. Default: `false`.
     fn blocks_app_shortcuts(_state: &AppState) -> bool {
         false
@@ -110,28 +109,6 @@ pub enum ViewId {
     Tracer,
 }
 
-impl ViewId {
-    pub fn next(self) -> Self {
-        match self {
-            Self::Overview => Self::Bulletins,
-            Self::Bulletins => Self::Browser,
-            Self::Browser => Self::Events,
-            Self::Events => Self::Tracer,
-            Self::Tracer => Self::Overview,
-        }
-    }
-
-    pub fn prev(self) -> Self {
-        match self {
-            Self::Overview => Self::Tracer,
-            Self::Bulletins => Self::Overview,
-            Self::Browser => Self::Bulletins,
-            Self::Events => Self::Browser,
-            Self::Tracer => Self::Events,
-        }
-    }
-}
-
 /// Cluster-wide summary shown in the top-bar identity strip.
 ///
 /// Populated by the cluster store. Until the first cluster-nodes update
@@ -141,22 +118,6 @@ impl ViewId {
 pub struct ClusterSummary {
     pub connected_nodes: Option<usize>,
     pub total_nodes: Option<usize>,
-}
-
-/// Maximum time the UI thread will block waiting for an `arboard`
-/// clipboard read or write. On a stalled X11 / Wayland clipboard
-/// daemon the underlying syscall can hang indefinitely; bounding it
-/// here keeps the UI responsive.
-const CLIPBOARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// Wrapper around `arboard::Clipboard` so `AppState` can still derive
-/// `Debug`. The real clipboard handle has no `Debug` impl.
-pub struct ClipboardHandle(pub arboard::Clipboard);
-
-impl std::fmt::Debug for ClipboardHandle {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ClipboardHandle").finish_non_exhaustive()
-    }
 }
 
 #[derive(Debug)]
@@ -178,6 +139,7 @@ pub struct AppState {
     pub polling: crate::config::PollingConfig,
     pub tracer_config: crate::config::TracerConfig,
     pub browser_config: crate::config::BrowserConfig,
+    pub events_config: crate::config::EventsConfig,
     pub cluster: crate::cluster::ClusterStore,
     pub error_detail: Option<String>,
     pub should_quit: bool,
@@ -187,20 +149,22 @@ pub struct AppState {
     /// Set by `commit_predicate` (and other in-tab edits to the watch
     /// session's narrow/predicate) so the app loop knows to abort the
     /// running watch worker and spawn a fresh one with the updated
-    /// values. Lighter than `pending_worker_restart` — leaves cluster
+    /// values. Lighter than `pending_worker_restart`, leaves cluster
     /// fetchers untouched.
     pub pending_events_watch_restart: bool,
+    /// True when the open queue listing was not fetched because the queue
+    /// was empty at the time.
+    queue_listing_skipped: bool,
+    /// Context being connected to, while a switch is in flight. The switch
+    /// continues when the user closes the switcher.
+    pub context_switch_target: Option<String>,
     /// Cross-link back/forward history.
     pub history: crate::app::history::TabHistory,
-    /// Typed input layer — translates raw `KeyEvent`s into `InputEvent`s.
+    /// Typed input layer, translates raw `KeyEvent`s into `InputEvent`s.
     pub keymap: crate::input::KeyMap,
-    /// Persistent arboard clipboard handle, lazily initialized on first
-    /// use. Kept alive for the life of the TUI to prevent arboard's
-    /// X11 `Drop` teardown from running on every keypress — that teardown
-    /// writes a debug-mode warning to stderr (`x11.rs:1167`) which
-    /// corrupts the ratatui alt-screen grid, and tears down the X11
-    /// server thread before clipboard managers can grab the content.
-    pub clipboard: Option<ClipboardHandle>,
+    /// Clipboard handle, opened on first use and then kept (see
+    /// `app::clipboard`).
+    pub clipboard: Option<crate::app::clipboard::ClipboardHandle>,
 }
 
 impl AppState {
@@ -231,6 +195,7 @@ impl AppState {
             polling: config.polling.clone(),
             tracer_config: config.tracer.clone(),
             browser_config: config.browser.clone(),
+            events_config: config.events.clone(),
             cluster: crate::cluster::ClusterStore::new(
                 config.polling.cluster.clone(),
                 config.bulletins.ring_size,
@@ -240,6 +205,8 @@ impl AppState {
             should_quit: false,
             pending_worker_restart: false,
             pending_events_watch_restart: false,
+            queue_listing_skipped: false,
+            context_switch_target: None,
             history: crate::app::history::TabHistory::default(),
             keymap: crate::input::KeyMap::default(),
             clipboard: None,
@@ -299,21 +266,6 @@ impl AppState {
                 | crate::client::NodeKind::OutputPort
                 | crate::client::NodeKind::RemoteProcessGroup,
         )
-    }
-
-    /// True iff the Browser tab is active and the selected node is any
-    /// ProcessGroup (versioned or not, including the root PG).
-    pub fn browser_selection_is_pg(&self) -> bool {
-        if self.current_tab != ViewId::Browser {
-            return false;
-        }
-        let Some(&arena) = self.browser.visible.get(self.browser.selected) else {
-            return false;
-        };
-        let Some(node) = self.browser.nodes.get(arena) else {
-            return false;
-        };
-        matches!(node.kind, crate::client::NodeKind::ProcessGroup)
     }
 
     /// True iff the Browser tab is active, the selected node is a
@@ -397,97 +349,15 @@ impl AppState {
         }
     }
 
-    /// Copy `text` to the system clipboard, using a persistent
-    /// `arboard` handle held in `self.clipboard`. Lazily initializes
-    /// the handle on first use. Returns `Ok(())` on success or
-    /// `Err(String)` describing the clipboard failure (which the
-    /// caller should surface as a Warning banner).
-    ///
-    /// Holding a single long-lived handle keeps arboard's X11
-    /// `strong_count` at `MIN_OWNERS` forever, so the teardown branch
-    /// in its `Drop` impl (which writes to stderr and corrupts the
-    /// ratatui alt-screen grid) never runs until the TUI exits.
-    ///
-    /// The `set_text` call runs on a worker thread bounded by a
-    /// 2 second deadline (`CLIPBOARD_TIMEOUT`). On timeout the handle
-    /// is dropped (the next call re-inits a fresh one) and the worker
-    /// thread is detached — its hung syscall completes when the OS
-    /// clipboard daemon recovers.
+    /// Copy `text` to the system clipboard. The caller shows the error, if
+    /// any, as a warning banner.
     pub fn copy_to_clipboard(&mut self, text: String) -> Result<(), String> {
-        if self.clipboard.is_none() {
-            match arboard::Clipboard::new() {
-                Ok(cb) => {
-                    self.clipboard = Some(ClipboardHandle(cb));
-                }
-                Err(err) => return Err(err.to_string()),
-            }
-        }
-
-        // Take the handle out so the worker thread can own it.
-        let mut handle = self
-            .clipboard
-            .take()
-            .ok_or_else(|| "clipboard handle unavailable".to_string())?;
-
-        let (tx, rx) = std::sync::mpsc::channel::<(Result<(), String>, ClipboardHandle)>();
-        let _detach = std::thread::spawn(move || {
-            let result = handle.0.set_text(text).map_err(|e| e.to_string());
-            // If the receiver has been dropped (timeout fired), this send is
-            // discarded and the thread exits silently.
-            let _ = tx.send((result, handle));
-        });
-
-        match rx.recv_timeout(CLIPBOARD_TIMEOUT) {
-            Ok((result, handle)) => {
-                self.clipboard = Some(handle);
-                result
-            }
-            Err(_) => {
-                // Worker hung past the 2s deadline. Detach the JoinHandle
-                // (drop without join) and leave self.clipboard = None so the
-                // next call re-inits a fresh handle.
-                Err("clipboard: write timed out after 2s".into())
-            }
-        }
+        crate::app::clipboard::write(&mut self.clipboard, text)
     }
 
-    /// Read a string from the system clipboard.
-    ///
-    /// Uses the same persistent `arboard` handle as `copy_to_clipboard`,
-    /// lazily initializing it on first use.
-    ///
-    /// The `get_text` call runs on a worker thread bounded by a
-    /// 2 second deadline (`CLIPBOARD_TIMEOUT`). Timeout handling
-    /// matches `copy_to_clipboard`.
+    /// Read the system clipboard as text.
     pub fn get_from_clipboard(&mut self) -> Result<String, String> {
-        if self.clipboard.is_none() {
-            match arboard::Clipboard::new() {
-                Ok(cb) => {
-                    self.clipboard = Some(ClipboardHandle(cb));
-                }
-                Err(err) => return Err(err.to_string()),
-            }
-        }
-
-        // Take the handle out so the worker thread can own it.
-        let mut handle = self
-            .clipboard
-            .take()
-            .ok_or_else(|| "clipboard handle unavailable".to_string())?;
-
-        let (tx, rx) = std::sync::mpsc::channel::<(Result<String, String>, ClipboardHandle)>();
-        let _detach = std::thread::spawn(move || {
-            let result = handle.0.get_text().map_err(|e| e.to_string());
-            let _ = tx.send((result, handle));
-        });
-
-        match rx.recv_timeout(CLIPBOARD_TIMEOUT) {
-            Ok((result, handle)) => {
-                self.clipboard = Some(handle);
-                result
-            }
-            Err(_) => Err("clipboard: read timed out after 2s".into()),
-        }
+        crate::app::clipboard::read(&mut self.clipboard)
     }
 
     /// Returns true when the currently active view has a text-input field open.
@@ -497,7 +367,7 @@ impl AppState {
     }
 
     /// Returns true when the current view is in a modal-style input mode
-    /// that must suppress app-level shortcuts (F1-F5, `?`, `:`, `f`).
+    /// that must suppress app-level shortcuts (F1-F5, `?`, `g`, Shift+K, Shift+F).
     /// See `ViewKeyHandler::blocks_app_shortcuts` for the Tracer-Entry
     /// carve-out.
     pub fn app_shortcuts_blocked(&self) -> bool {
@@ -515,7 +385,7 @@ pub enum Modal {
     SaveEventContent(crate::widget::save_modal::SaveEventContentState),
     /// Per-node detail popup opened from the Overview Nodes panel.
     NodeDetail(Box<crate::client::overview::NodeHealthRow>),
-    /// Cross-tab goto menu — shown when `AppAction::Goto` resolves to multiple targets.
+    /// Cross-tab goto menu, shown when `AppAction::Goto` resolves to multiple targets.
     GotoMenu(crate::widget::goto_menu::GotoMenuState),
 }
 
@@ -641,18 +511,6 @@ impl AppState {
         self.error_detail = None;
     }
 
-    /// Emit a detail-fetch request for the current Browser selection
-    /// and reconcile both the sparkline worker and the queue-listing
-    /// worker with the new selection. Returns a pair of optional
-    /// intents: `(sparkline_followup, queue_listing_followup)`. Callers
-    /// should populate both fields of `UpdateResult` with these values.
-    pub fn browser_selection_changed(&mut self) -> (Option<PendingIntent>, Option<PendingIntent>) {
-        self.browser.emit_detail_request_for_current_selection();
-        let sparkline = self.refresh_sparkline_for_selection();
-        let queue_listing = self.refresh_queue_listing_for_selection();
-        (sparkline, queue_listing)
-    }
-
     /// Reconcile `BrowserState.sparkline` with the current Browser
     /// selection. Returns a `PendingIntent::SpawnSparklineFetchLoop`
     /// when a new worker needs to be spawned (selection changed to a
@@ -689,16 +547,13 @@ impl AppState {
         }
     }
 
-    /// Reconcile `BrowserState.queue_listing` with the current Browser
-    /// selection. Returns a `PendingIntent::SpawnQueueListingFetch` when
-    /// the selection just landed on a Connection with `flow_files_queued > 0`.
-    /// Returns `None` (and tears down any open listing) when the new
-    /// selection is not a Connection or when the connection has no queued
-    /// flowfiles. Also resets `listing_focused` to `false` on every
-    /// selection change that changes the active queue.
+    /// Make `BrowserState.queue_listing` match the selected node. Returns a
+    /// `PendingIntent::SpawnQueueListingFetch` when a connection with queued
+    /// flowfiles was just selected, or when the selected queue was empty and
+    /// has filled since. Any other selection closes the listing.
     ///
-    /// Re-creating the `QueueListingState` drops the prior handle, which
-    /// fires the cleanup `DELETE` for the prior listing-request id.
+    /// Replacing or closing a listing drops its handle, which deletes the
+    /// listing request on the server.
     pub fn refresh_queue_listing_for_selection(&mut self) -> Option<PendingIntent> {
         let selection = self.browser.current_selection_for_queue_listing();
         let current = self
@@ -709,9 +564,18 @@ impl AppState {
 
         match selection {
             Some((queue_id, queue_name, queued_gt_zero)) => {
-                // Same queue still selected — keep existing state.
-                if Some(&queue_id) == current.as_ref() {
+                // Same queue still selected: keep the listing, unless it was
+                // never fetched because the queue was empty and now is not.
+                let same_queue = Some(&queue_id) == current.as_ref();
+                if same_queue && !(self.queue_listing_skipped && queued_gt_zero) {
                     return None;
+                }
+                self.queue_listing_skipped = !queued_gt_zero;
+                if same_queue {
+                    return Some(PendingIntent::SpawnQueueListingFetch {
+                        queue_id,
+                        queue_name,
+                    });
                 }
                 // Different connection (or first connection selected): drop prior
                 // listing (if any), construct fresh pending state, reset focus,
@@ -733,14 +597,10 @@ impl AppState {
                 }
             }
             None => {
-                // Not a Connection (or no selection). Drop any prior listing.
-                if self.browser.queue_listing.is_some() {
+                if self.browser.queue_listing.take().is_some() {
                     self.browser.listing_focused = false;
-                    self.browser.queue_listing = None;
-                    Some(PendingIntent::DropQueueListing)
-                } else {
-                    None
                 }
+                None
             }
         }
     }
@@ -759,7 +619,6 @@ pub struct UpdateResult {
     pub redraw: bool,
     pub intent: Option<PendingIntent>,
     /// Side-effect from the Tracer reducer that the app loop must dispatch.
-    pub tracer_followup: Option<crate::view::tracer::state::Followup>,
     /// Secondary intent emitted by selection-change paths (Browser key
     /// dispatch, history navigation, cross-link landings) when the new
     /// selection requires the sparkline worker to be (re-)spawned. The
@@ -778,6 +637,16 @@ pub struct UpdateResult {
     /// chunk arrival can spawn both a tabular decode (or pretty-print)
     /// **and** the initial diff compute in the same update.
     pub tracer_diff_followup: Option<PendingIntent>,
+}
+
+impl UpdateResult {
+    /// Redraw, with nothing to dispatch.
+    pub(crate) fn redraw() -> Self {
+        Self {
+            redraw: true,
+            ..Default::default()
+        }
+    }
 }
 
 /// An intent the reducer wants the caller to dispatch. The caller owns the
@@ -840,7 +709,7 @@ pub enum PendingIntent {
     /// Spawn the Browser action-history modal's paginator worker.
     /// The handle is stored on `BrowserState.action_history_modal_handle`
     /// and aborted on close / refresh / tab switch / selection change.
-    /// `fetch_signal` is the modal's `Notify` — the worker awaits on
+    /// `fetch_signal` is the modal's `Notify`. The worker awaits on
     /// `notified()` to fetch the next page after the reducer fires
     /// `notify_one()` on scroll-near-tail.
     SpawnActionHistoryModalFetch {
@@ -866,7 +735,7 @@ pub enum PendingIntent {
         queue_name: String,
     },
     /// Re-spawn the queue-listing fetch worker for the same Connection
-    /// that is already selected (used by the refresh chord `r` in T14).
+    /// that is already selected (`r` in the listing).
     /// The dispatcher reuses `spawn_queue_listing_fetch` identically to
     /// `SpawnQueueListingFetch`.
     SpawnQueueListingRefresh {
@@ -881,13 +750,6 @@ pub enum PendingIntent {
         uuid: String,
         cluster_node_id: Option<String>,
     },
-    /// Emitted when the selection moves away from a Connection so the
-    /// app loop can observe the intent (currently a no-op in the
-    /// dispatcher — the reducer already cleared the field and the
-    /// `QueueListingHandle` Drop impl fired the DELETE). Kept as an
-    /// explicit variant so future observability hooks have a clean hook
-    /// point.
-    DropQueueListing,
     /// Spawn the Browser access modal's 5-axis fan-out worker. Handle
     /// stored on `BrowserState.access_modal_handle`. Aborted on close /
     /// refresh / context switch.
@@ -907,11 +769,12 @@ pub enum PendingIntent {
 /// Data needed to write raw content bytes to a file outside the
 /// reducer. Fields identify the event whose content should be
 /// re-fetched for the write; the reducer does not cache raw bytes
-/// for this purpose — the worker fetches fresh when the save runs.
+/// for this purpose. The worker fetches fresh when the save runs.
 #[derive(Debug)]
 pub struct PendingSave {
     pub path: std::path::PathBuf,
     pub event_id: i64,
+    pub cluster_node_id: Option<String>,
     pub side: crate::client::ContentSide,
 }
 
@@ -939,6 +802,20 @@ fn capture_anchor(state: &AppState) -> Option<crate::app::history::SelectionAnch
         ViewId::Bulletins => Some(SelectionAnchor::RowIndex(state.bulletins.selected)),
         ViewId::Overview | ViewId::Events | ViewId::Tracer => None,
     }
+}
+
+/// Switch to `tab` because of a cross-link and remember where the user was,
+/// so `Shift+←` returns there. Does nothing when `tab` is already active.
+fn goto_tab(state: &mut AppState, tab: ViewId) {
+    if state.current_tab == tab {
+        return;
+    }
+    let anchor = capture_anchor(state);
+    state.history.push(crate::app::history::HistoryEntry {
+        tab: state.current_tab,
+        anchor,
+    });
+    state.current_tab = tab;
 }
 
 /// Restore selection from a history entry's anchor. Returns an
@@ -990,13 +867,28 @@ pub fn update(state: &mut AppState, event: AppEvent, config: &Config) -> UpdateR
     result
 }
 
+/// The diff to compute next for the content modal, if both sides are ready
+/// for it.
+fn next_diff_compute(state: &mut AppState) -> Option<PendingIntent> {
+    let cfg = state.tracer_config.ceiling.clone();
+    let modal = state.tracer.content_modal.as_mut()?;
+    let (generation, input_text, output_text) =
+        crate::view::tracer::state::take_pending_diff_compute(modal, &cfg)?;
+    Some(PendingIntent::ComputeDiffCache {
+        event_id: modal.event_id,
+        generation,
+        input_text,
+        output_text,
+        cfg,
+    })
+}
+
 fn update_inner(state: &mut AppState, event: AppEvent, config: &Config) -> UpdateResult {
     match event {
         AppEvent::Input(Event::Key(key)) => handle_key(state, key, config),
         AppEvent::Input(Event::Resize(_, _)) => UpdateResult {
             redraw: true,
             intent: None,
-            tracer_followup: None,
             sparkline_followup: None,
             queue_listing_followup: None,
             tracer_diff_followup: None,
@@ -1005,7 +897,6 @@ fn update_inner(state: &mut AppState, event: AppEvent, config: &Config) -> Updat
         AppEvent::Tick => UpdateResult {
             redraw: false,
             intent: None,
-            tracer_followup: None,
             sparkline_followup: None,
             queue_listing_followup: None,
             tracer_diff_followup: None,
@@ -1016,7 +907,6 @@ fn update_inner(state: &mut AppState, event: AppEvent, config: &Config) -> Updat
             UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1034,7 +924,7 @@ fn update_inner(state: &mut AppState, event: AppEvent, config: &Config) -> Updat
                     offset,
                     bytes,
                     eof,
-                    requested_len,
+                    ..
                 } => {
                     let cfg = state.tracer_config.ceiling.clone();
                     crate::view::tracer::state::apply_modal_chunk_with_ceiling(
@@ -1044,12 +934,11 @@ fn update_inner(state: &mut AppState, event: AppEvent, config: &Config) -> Updat
                         offset,
                         bytes,
                         eof,
-                        requested_len,
                         &cfg,
                     );
                     // Defer off-thread work to fetch completion. Tabular
                     // (Parquet/Avro) decode and JSON pretty-print are
-                    // mutually exclusive — the tabular check matches
+                    // mutually exclusive. The tabular check matches
                     // magic bytes, the JSON check matches non-tabular
                     // UTF-8 starting with `{` or `[`.
                     let decode_intent = crate::view::tracer::state::take_pending_tabular_decode(
@@ -1078,30 +967,13 @@ fn update_inner(state: &mut AppState, event: AppEvent, config: &Config) -> Updat
                     });
                     // Resolve diffability and emit a `ComputeDiffCache`
                     // intent when both sides are loaded and a fresh diff
-                    // is needed. Independent of `active_tab` — users
+                    // is needed. Independent of `active_tab`. Users
                     // typically switch to Diff *after* both sides land.
-                    let diff_followup = state
-                        .tracer
-                        .content_modal
-                        .as_mut()
-                        .and_then(|m| {
-                            crate::view::tracer::state::take_pending_diff_compute(m, &cfg)
-                                .map(|t| (m.event_id, t))
-                        })
-                        .map(|(eid, (generation, input_text, output_text))| {
-                            PendingIntent::ComputeDiffCache {
-                                event_id: eid,
-                                generation,
-                                input_text,
-                                output_text,
-                                cfg: cfg.clone(),
-                            }
-                        });
+                    let diff_followup = next_diff_compute(state);
                     state.last_refresh = Instant::now();
                     UpdateResult {
                         redraw: true,
                         intent: decode_intent,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: diff_followup,
@@ -1112,35 +984,17 @@ fn update_inner(state: &mut AppState, event: AppEvent, config: &Config) -> Updat
                     side,
                     render,
                 } => {
-                    let cfg = state.tracer_config.ceiling.clone();
                     crate::view::tracer::state::apply_tabular_decode_result(
                         &mut state.tracer,
                         event_id,
                         side,
                         render,
                     );
-                    let diff_followup = state
-                        .tracer
-                        .content_modal
-                        .as_mut()
-                        .and_then(|m| {
-                            crate::view::tracer::state::take_pending_diff_compute(m, &cfg)
-                                .map(|t| (m.event_id, t))
-                        })
-                        .map(|(eid, (generation, input_text, output_text))| {
-                            PendingIntent::ComputeDiffCache {
-                                event_id: eid,
-                                generation,
-                                input_text,
-                                output_text,
-                                cfg: cfg.clone(),
-                            }
-                        });
+                    let diff_followup = next_diff_compute(state);
                     state.last_refresh = Instant::now();
                     UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: diff_followup,
@@ -1151,35 +1005,17 @@ fn update_inner(state: &mut AppState, event: AppEvent, config: &Config) -> Updat
                     side,
                     pretty,
                 } => {
-                    let cfg = state.tracer_config.ceiling.clone();
                     crate::view::tracer::state::apply_json_pretty_result(
                         &mut state.tracer,
                         event_id,
                         side,
                         pretty,
                     );
-                    let diff_followup = state
-                        .tracer
-                        .content_modal
-                        .as_mut()
-                        .and_then(|m| {
-                            crate::view::tracer::state::take_pending_diff_compute(m, &cfg)
-                                .map(|t| (m.event_id, t))
-                        })
-                        .map(|(eid, (generation, input_text, output_text))| {
-                            PendingIntent::ComputeDiffCache {
-                                event_id: eid,
-                                generation,
-                                input_text,
-                                output_text,
-                                cfg: cfg.clone(),
-                            }
-                        });
+                    let diff_followup = next_diff_compute(state);
                     state.last_refresh = Instant::now();
                     UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: diff_followup,
@@ -1200,7 +1036,6 @@ fn update_inner(state: &mut AppState, event: AppEvent, config: &Config) -> Updat
                     UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -1223,7 +1058,6 @@ fn update_inner(state: &mut AppState, event: AppEvent, config: &Config) -> Updat
                     UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -1255,13 +1089,11 @@ fn update_inner(state: &mut AppState, event: AppEvent, config: &Config) -> Updat
                         }
                         _ => {}
                     }
-                    let followup =
-                        crate::view::tracer::state::apply_payload(&mut state.tracer, payload);
+                    crate::view::tracer::state::apply_payload(&mut state.tracer, payload);
                     state.last_refresh = Instant::now();
                     UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: followup,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -1280,27 +1112,22 @@ fn update_inner(state: &mut AppState, event: AppEvent, config: &Config) -> Updat
             UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
             }
         }
         AppEvent::IntentOutcome(outcome) => handle_intent_outcome(state, outcome, config),
-        // ClusterStore events are intercepted in the async main loop
-        // (`src/app/mod.rs::run`) which owns `tx`; the reducer never
-        // sees them. These arms exist only to keep `update_inner`
-        // exhaustive and provide a graceful no-op if that invariant
-        // ever slips. View-level reducer work on `ClusterChanged` is
-        // dispatched elsewhere; both arms here remain inert.
-        AppEvent::ClusterUpdate(_) | AppEvent::ClusterChanged(_) => UpdateResult {
-            redraw: false,
-            intent: None,
-            tracer_followup: None,
-            sparkline_followup: None,
-            queue_listing_followup: None,
-            tracer_diff_followup: None,
-        },
+        AppEvent::ContextSwitchFinished(outcome) => {
+            state.context_switch_target = None;
+            // Close the switcher so an error banner is visible.
+            if matches!(state.modal, Some(Modal::ContextSwitcher(_))) {
+                state.modal = None;
+            }
+            handle_intent_outcome(state, outcome, config)
+        }
+        // The main loop handles cluster updates itself.
+        AppEvent::ClusterUpdate(_) => UpdateResult::default(),
         // Sparkline reducer arms. Both delegate to SparklineState's
         // `(kind, id)`-guarded apply methods so a stale emit between
         // worker abort and exit can't pollute the new selection's
@@ -1314,7 +1141,6 @@ fn update_inner(state: &mut AppState, event: AppEvent, config: &Config) -> Updat
             UpdateResult {
                 redraw: state.current_tab == ViewId::Browser,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1327,7 +1153,6 @@ fn update_inner(state: &mut AppState, event: AppEvent, config: &Config) -> Updat
             UpdateResult {
                 redraw: state.current_tab == ViewId::Browser,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1338,7 +1163,6 @@ fn update_inner(state: &mut AppState, event: AppEvent, config: &Config) -> Updat
             UpdateResult {
                 redraw: false,
                 intent: Some(PendingIntent::Quit),
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1351,8 +1175,21 @@ fn update_inner(state: &mut AppState, event: AppEvent, config: &Config) -> Updat
 // Key dispatch
 // ---------------------------------------------------------------------------
 
-fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateResult {
+fn handle_key(state: &mut AppState, mut key: KeyEvent, config: &Config) -> UpdateResult {
     use crate::input::{AppAction, HistoryAction, InputEvent, TabAction};
+
+    // Terminals with the enhanced keyboard protocol, and Windows, also
+    // report key releases.
+    if key.kind == KeyEventKind::Release {
+        return UpdateResult::default();
+    }
+    // Some terminals report `?` or `/` with Shift set, others without. The
+    // character already says it, so drop the modifier. Letters keep it.
+    if let KeyCode::Char(ch) = key.code
+        && !ch.is_alphabetic()
+    {
+        key.modifiers.remove(KeyModifiers::SHIFT);
+    }
 
     if matches!(key.code, KeyCode::F(12)) {
         let table = state.keymap.reverse_table();
@@ -1378,8 +1215,8 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
     }
 
     // Text-input bypass: if the active view is in text-input mode, skip
-    // the KeyMap entirely and forward the raw KeyEvent. This preserves
-    // the spec's rule that text-input modes own Esc/Enter semantics.
+    // the KeyMap and forward the raw KeyEvent, so that the input decides
+    // what Esc and Enter mean.
     if state.modal.is_none() && state.text_input_is_active() {
         let handler_result = dispatch_handler!(state.current_tab, handle_text_input, state, key);
         if let Some(r) = handler_result {
@@ -1394,7 +1231,7 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
 
     // Auto-clear non-Error banners on the next input event so info /
     // warning toasts don't linger after the user has moved on. Error
-    // banners stay sticky — they're acknowledgements, not transients,
+    // banners stay sticky. They're acknowledgements, not transients,
     // and may have detail the user wants to expand. Skip when the
     // input is `Focus(Ascend)` (Esc): the existing top-level handler
     // below dismisses the banner *and* short-circuits per-view
@@ -1419,7 +1256,7 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
     // handlers. Unmapped falls through to the modal block then drops.
     match input_event {
         InputEvent::Unmapped => {
-            // Key has no typed mapping — fall through to the modal block.
+            // Key has no typed mapping, fall through to the modal block.
             // If no modal is active, the key is dropped.
         }
         InputEvent::History(HistoryAction::Back) => {
@@ -1441,7 +1278,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
             return UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup,
                 queue_listing_followup,
                 tracer_diff_followup: None,
@@ -1466,7 +1302,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
             return UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup,
                 queue_listing_followup,
                 tracer_diff_followup: None,
@@ -1487,19 +1322,23 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
             return UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
             };
         }
+        // A plain `q` is text in the modals that have an input field.
+        InputEvent::App(AppAction::Quit)
+            if key.modifiers.is_empty()
+                && matches!(
+                    state.modal,
+                    Some(Modal::FuzzyFind(_) | Modal::SaveEventContent(_))
+                ) => {}
         InputEvent::App(AppAction::Quit) => {
-            // Quit always fires, even in modal or text-input mode.
             state.should_quit = true;
             return UpdateResult {
                 redraw: false,
                 intent: Some(PendingIntent::Quit),
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1518,23 +1357,24 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
             return UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
             };
         }
         InputEvent::App(AppAction::ContextSwitcher) => {
-            let cs = ContextSwitcherState::from_config(
+            let mut cs = ContextSwitcherState::from_config(
                 config,
                 &state.context_name,
                 &state.detected_version,
             );
+            for entry in &mut cs.entries {
+                entry.connecting = state.context_switch_target.as_ref() == Some(&entry.name);
+            }
             state.modal = Some(Modal::ContextSwitcher(cs));
             return UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1546,7 +1386,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                 return UpdateResult {
                     redraw: true,
                     intent: None,
-                    tracer_followup: None,
                     sparkline_followup: None,
                     queue_listing_followup: None,
                     tracer_diff_followup: None,
@@ -1560,7 +1399,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
             return UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1570,7 +1408,7 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
             let targets = state.selection_cross_links();
             match targets.len() {
                 0 => {
-                    // Nothing to goto — no-op.
+                    // Nothing to goto, no-op.
                     return UpdateResult::default();
                 }
                 1 => {
@@ -1579,7 +1417,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: Some(PendingIntent::Goto(link)),
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -1602,7 +1439,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                     return UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -1625,7 +1461,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                     return UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -1638,7 +1473,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                     return UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -1651,8 +1485,7 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                 if let Some(r) = consumed {
                     return r;
                 }
-                // Rule 1a: ported view returned None for Descend →
-                // fall back to default_cross_link.
+                // The view ignored Enter: follow its default cross-link.
                 if matches!(action, crate::input::FocusAction::Descend) {
                     let cross_target =
                         dispatch_handler!(state.current_tab, default_cross_link, state);
@@ -1662,7 +1495,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: Some(PendingIntent::Goto(cross)),
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -1693,7 +1525,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                     return UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -1705,10 +1536,7 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                 // lets render saturate it; the next frame writes back a
                 // clamped value.
                 let general = crate::widget::help_modal::general_sections();
-                let tab_secs = crate::widget::help_modal::tab_sections(
-                    state.current_tab,
-                    state.tracer.content_modal.is_some(),
-                );
+                let tab_secs = crate::widget::help_modal::tab_sections(state.current_tab);
                 let ceiling = crate::widget::help_modal::estimate_max_scroll(&general, &tab_secs);
                 let consumed = match key.code {
                     KeyCode::Up => {
@@ -1741,7 +1569,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                     return UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -1755,7 +1582,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                     return UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -1764,7 +1590,9 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                 return UpdateResult::default();
             }
             Modal::ContextSwitcher(cs) => {
-                if cs.entries.iter().any(|e| e.connecting) {
+                // While connecting only Esc works. It hides the switcher, the
+                // switch itself goes on.
+                if cs.entries.iter().any(|e| e.connecting) && key.code != KeyCode::Esc {
                     return UpdateResult::default();
                 }
                 match key.code {
@@ -1773,7 +1601,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -1784,7 +1611,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -1795,7 +1621,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -1807,10 +1632,10 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                             if let Some(e) = cs.entries.iter_mut().find(|e| e.name == name) {
                                 e.connecting = true;
                             }
+                            state.context_switch_target = Some(name.clone());
                             return UpdateResult {
                                 redraw: true,
                                 intent: Some(PendingIntent::SwitchContext(name)),
-                                tracer_followup: None,
                                 sparkline_followup: None,
                                 queue_listing_followup: None,
                                 tracer_diff_followup: None,
@@ -1828,7 +1653,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -1839,7 +1663,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -1850,7 +1673,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -1864,7 +1686,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -1879,7 +1700,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -1900,7 +1720,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                             return UpdateResult {
                                 redraw: true,
                                 intent: Some(PendingIntent::Goto(link)),
-                                tracer_followup: None,
                                 sparkline_followup: None,
                                 queue_listing_followup: None,
                                 tracer_diff_followup: None,
@@ -1909,7 +1728,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -1936,7 +1754,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -1947,7 +1764,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -1958,7 +1774,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -1969,7 +1784,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -1980,7 +1794,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -1991,7 +1804,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -2002,7 +1814,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -2018,16 +1829,11 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                             };
                         if let Some((_, value)) = props.get(ps.selected) {
                             let value = value.clone();
-                            let preview: String = value.chars().take(40).collect();
-                            match state.copy_to_clipboard(value) {
-                                Ok(()) => state.post_info(format!("copied: {preview}")),
-                                Err(err) => state.post_warning(format!("clipboard: {err}")),
-                            }
+                            clipboard_copy(state, &value);
                         }
                         return UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -2071,7 +1877,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                             return UpdateResult {
                                 redraw: true,
                                 intent: Some(intent),
-                                tracer_followup: None,
                                 sparkline_followup: None,
                                 queue_listing_followup: None,
                                 tracer_diff_followup: None,
@@ -2098,7 +1903,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                             return UpdateResult {
                                 redraw: true,
                                 intent: Some(intent),
-                                tracer_followup: None,
                                 sparkline_followup: None,
                                 queue_listing_followup: None,
                                 tracer_diff_followup: None,
@@ -2116,7 +1920,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -2127,7 +1930,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -2138,7 +1940,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -2153,7 +1954,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: pending,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -2168,7 +1968,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                     return UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -2182,7 +1981,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                     return UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -2193,7 +1991,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                     return UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -2204,7 +2001,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                     return UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -2217,7 +2013,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                         return UpdateResult {
                             redraw: true,
                             intent: Some(PendingIntent::Goto(link)),
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -2226,7 +2021,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent, config: &Config) -> UpdateRes
                     return UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -2297,7 +2091,7 @@ fn build_go_crosslink(state: &AppState, target: crate::input::GoTarget) -> Optio
             })
         }
         (ViewId::Browser, GoTarget::Tracer) => {
-            // Tracer is only reachable from listing focus — the
+            // Tracer is only reachable from listing focus. The
             // selected row's flowfile uuid kicks off lineage. Tree
             // focus has no flowfile-uuid context.
             if !state.browser.listing_focused {
@@ -2348,7 +2142,7 @@ fn build_go_crosslink(state: &AppState, target: crate::input::GoTarget) -> Optio
                     .overview
                     .unhealthy
                     .get(state.overview.queues_selected)?;
-                // Connections are not nodes in the browser tree — navigate to
+                // Connections are not nodes in the browser tree. Navigate to
                 // the process group that owns the connection instead.
                 Some(CrossLink::OpenInBrowser {
                     component_id: q.group_id.clone(),
@@ -2389,7 +2183,7 @@ fn build_goto_subject(
         }
         (ViewId::Browser, GoTarget::Events) => {
             // When listing is focused, the goto-menu subject is the
-            // upstream component's events context — labelled by the
+            // upstream component's events context, labelled by the
             // selected row's filename for operator clarity.
             if state.browser.listing_focused {
                 let listing = state.browser.queue_listing.as_ref()?;
@@ -2596,7 +2390,7 @@ pub(crate) fn handle_browser_payload(state: &mut AppState, payload: crate::event
             err,
         } => {
             // Surface the failure as a status-line warning banner.
-            // No detail attachment — Enter must remain free for the
+            // No detail attachment, Enter must remain free for the
             // Tracer tab's "focus attributes / content" descend
             // chord. 404 here is a routine race (the flowfile moved
             // through the queue between listing and peek), not a
@@ -2698,7 +2492,6 @@ fn handle_intent_outcome(
             UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -2709,7 +2502,6 @@ fn handle_intent_outcome(
             UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -2720,7 +2512,6 @@ fn handle_intent_outcome(
             UpdateResult {
                 redraw: false,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -2731,16 +2522,12 @@ fn handle_intent_outcome(
             UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
             }
         }
-        Ok(IntentOutcome::OpenInBrowserTarget {
-            component_id,
-            group_id: _group_id,
-        }) => {
+        Ok(IntentOutcome::OpenInBrowserTarget { component_id }) => {
             let anchor = capture_anchor(state);
             state.history.push(crate::app::history::HistoryEntry {
                 tab: state.current_tab,
@@ -2761,7 +2548,6 @@ fn handle_intent_outcome(
                 return UpdateResult {
                     redraw: true,
                     intent: None,
-                    tracer_followup: None,
                     sparkline_followup: None,
                     queue_listing_followup: None,
                     tracer_diff_followup: None,
@@ -2778,55 +2564,24 @@ fn handle_intent_outcome(
                 state.browser.selected = pos;
             }
             state.browser.emit_detail_request_for_current_selection();
-            let __sparkline_fu = state.refresh_sparkline_for_selection();
-            let __queue_listing_fu = state.refresh_queue_listing_for_selection();
+            let sparkline_followup = state.refresh_sparkline_for_selection();
+            let queue_listing_followup = state.refresh_queue_listing_for_selection();
             state.status.banner = None;
             UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
-                sparkline_followup: __sparkline_fu,
-                queue_listing_followup: __queue_listing_fu,
-                tracer_diff_followup: None,
-            }
-        }
-        Ok(IntentOutcome::TracerLandingOn { component_id }) => {
-            let anchor = capture_anchor(state);
-            state.history.push(crate::app::history::HistoryEntry {
-                tab: state.current_tab,
-                anchor,
-            });
-            use crate::view::tracer::state::start_latest_events;
-            start_latest_events(&mut state.tracer, component_id);
-            state.current_tab = ViewId::Tracer;
-            UpdateResult {
-                redraw: true,
-                intent: None,
-                tracer_followup: None,
-                sparkline_followup: None,
-                queue_listing_followup: None,
+                sparkline_followup,
+                queue_listing_followup,
                 tracer_diff_followup: None,
             }
         }
         Ok(IntentOutcome::TracerLineageStarted { uuid, abort }) => {
-            state.current_tab = ViewId::Tracer;
+            goto_tab(state, ViewId::Tracer);
             use crate::view::tracer::state::start_lineage;
             start_lineage(&mut state.tracer, uuid, Some(abort));
             UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
-                sparkline_followup: None,
-                queue_listing_followup: None,
-                tracer_diff_followup: None,
-            }
-        }
-        Ok(IntentOutcome::TracerInputInvalid { raw }) => {
-            state.post_warning(format!("invalid UUID: {raw}"));
-            UpdateResult {
-                redraw: true,
-                intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -2834,7 +2589,7 @@ fn handle_intent_outcome(
         }
         Ok(IntentOutcome::EventsLandingOn { component_id }) => {
             // Switch to Events, seed filters, and auto-run.
-            state.current_tab = ViewId::Events;
+            goto_tab(state, ViewId::Events);
             state.events.filters.source = component_id;
             state.events.filters.time = "last 15m".to_string();
             state.events.status = crate::view::events::state::EventsQueryStatus::Running {
@@ -2848,7 +2603,6 @@ fn handle_intent_outcome(
             UpdateResult {
                 redraw: true,
                 intent: Some(PendingIntent::RunProvenanceQuery { query }),
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -2873,7 +2627,6 @@ fn handle_intent_outcome(
             UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -2888,13 +2641,23 @@ fn handle_intent_outcome(
                 .pg_name_for(&pg_id)
                 .unwrap_or(&pg_id)
                 .to_string();
-            // Look up the bound context id before opening the modal.
-            // If the binding isn't known yet (race with the fetcher),
-            // open the modal in Error state rather than firing a
-            // worker with an unknown id.
+            // The modal is drawn on the Browser tab.
+            goto_tab(state, ViewId::Browser);
+            // Coming from another tab the Browser tree may not be built yet,
+            // so fall back to the bindings in the cluster snapshot. If the
+            // binding is unknown there too, open the modal in its error
+            // state.
             let bound_context_id = state
                 .browser
                 .parameter_context_ref_for(&pg_id)
+                .or_else(|| {
+                    state
+                        .cluster
+                        .snapshot
+                        .parameter_context_bindings
+                        .latest()
+                        .and_then(|map| map.by_pg_id.get(&pg_id)?.as_ref())
+                })
                 .map(|r| r.id.clone());
             state
                 .browser
@@ -2906,7 +2669,6 @@ fn handle_intent_outcome(
                         pg_id,
                         bound_context_id,
                     }),
-                    tracer_followup: None,
                     sparkline_followup: None,
                     queue_listing_followup: None,
                     tracer_diff_followup: None,
@@ -2923,7 +2685,6 @@ fn handle_intent_outcome(
                 UpdateResult {
                     redraw: true,
                     intent: None,
-                    tracer_followup: None,
                     sparkline_followup: None,
                     queue_listing_followup: None,
                     tracer_diff_followup: None,
@@ -2932,13 +2693,12 @@ fn handle_intent_outcome(
         }
         Ok(IntentOutcome::BulletinsLandingOn { source_id }) => {
             // Switch to Bulletins and pin the view to the given source id.
-            state.current_tab = ViewId::Bulletins;
+            goto_tab(state, ViewId::Bulletins);
             state.overview.reporting_tasks_modal = None;
             state.bulletins.set_source_filter(Some(source_id));
             UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -2946,14 +2706,9 @@ fn handle_intent_outcome(
         }
         Err(err) => {
             state.post_error(err.to_string(), Some(format!("{err:?}")));
-            // Close the context switcher modal so the banner is visible.
-            if matches!(state.modal, Some(Modal::ContextSwitcher(_))) {
-                state.modal = None;
-            }
             UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -2962,12 +2717,59 @@ fn handle_intent_outcome(
     }
 }
 
-/// Copies `text` to the system clipboard, setting a banner on success or failure.
-///
-/// Routes through [`AppState::copy_to_clipboard`] so every clipboard
-/// write in the app shares the same persistent `arboard` handle.
+/// True for keys a text input handles itself: anything without Ctrl or Alt,
+/// plus paste (`Ctrl+V`) and cut (`Ctrl+X`).
+fn is_text_key(key: KeyEvent) -> bool {
+    matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT)
+        || (key.modifiers == KeyModifiers::CONTROL && matches!(key.code, KeyCode::Char('v' | 'x')))
+}
+
+/// Paste into a text input: hand every printable character of the clipboard
+/// to `push`. Line breaks and other control characters are dropped, because
+/// every input is a single line.
+fn paste_into(state: &mut AppState, mut push: impl FnMut(&mut AppState, char)) {
+    match state.get_from_clipboard() {
+        Ok(text) => {
+            for ch in text.chars().filter(|c| !c.is_control()) {
+                push(state, ch);
+            }
+        }
+        Err(err) => state.post_warning(format!("clipboard: {err}")),
+    }
+}
+
+/// Copy `text` for a cut. Returns false, with a warning banner, when the
+/// clipboard failed and the caller must keep the text.
+fn cut_to_clipboard(state: &mut AppState, text: String) -> bool {
+    if text.is_empty() {
+        return true;
+    }
+    match state.copy_to_clipboard(text) {
+        Ok(()) => true,
+        Err(err) => {
+            state.post_warning(format!("clipboard: {err}"));
+            false
+        }
+    }
+}
+
+/// Start of `text` as one short line, for the "copied" banner.
+fn copy_preview(text: &str) -> String {
+    const MAX_CHARS: usize = 40;
+    let mut preview: String = text
+        .chars()
+        .take(MAX_CHARS)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if text.chars().nth(MAX_CHARS).is_some() {
+        preview.push('\u{2026}');
+    }
+    preview
+}
+
+/// Copy `text` to the system clipboard and report the result in a banner.
 fn clipboard_copy(state: &mut AppState, text: &str) {
-    let preview = text.to_string();
+    let preview = copy_preview(text);
     match state.copy_to_clipboard(text.to_string()) {
         Ok(()) => {
             state.post_info(format!("copied: {preview}"));

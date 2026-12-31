@@ -2,7 +2,7 @@
 //!
 //! Full-screen overlay. Header with event identity, sizes, mime pair,
 //! and diff eligibility. Tab strip (Input / Output / Diff) with
-//! grayed Diff when ineligible. Body is the scrollable region —
+//! grayed Diff when ineligible. Body is the scrollable region,
 //! Input/Output show streamed text or hex; Diff shows a colored
 //! unified diff. Footer strip carries the modal-scoped hint line.
 
@@ -12,7 +12,8 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::widgets::Clear;
 
-use crate::view::tracer::state::ContentModalState;
+use crate::client::tracer::ContentRender;
+use crate::view::tracer::state::{ContentModalState, SideBuffer};
 
 use render::*;
 
@@ -60,11 +61,6 @@ pub fn render(
     render_search_strip(frame, rows[7], modal);
     render_footer_hint(frame, rows[8], modal);
     modal.scroll.vertical.last_viewport_rows = rows[4].height as usize;
-    // Body cols = area width minus the fixed gutter. The renderer
-    // already computed the gutter size above; approximate here as the
-    // total width minus a small default when the renderer hasn't run
-    // through text yet. The first frame is always generous since the
-    // live modal starts with at least one chunk requested.
     modal.scroll.last_viewport_body_cols = rows[4].width as usize;
 }
 
@@ -73,13 +69,9 @@ pub fn render(
 /// If the loaded buffer starts with the Parquet magic bytes (`PAR1`) AND
 /// `decoded` is `Hex` (meaning the partial parquet could not be decoded),
 /// this surfaces a distinct, actionable message pointing the user at the
-/// relevant config knob. All other ceiling-hit cases fall through to the
-/// legacy chip text.
-pub fn ceiling_hit_chip(
-    side: &crate::view::tracer::modal_state::SideBuffer,
-    cfg: &crate::config::TracerCeilingConfig,
-) -> String {
-    use crate::client::tracer::ContentRender;
+/// relevant config knob. All other ceiling-hit cases get the generic
+/// message.
+pub fn ceiling_hit_chip(side: &SideBuffer, cfg: &crate::config::TracerCeilingConfig) -> String {
     let parquet_truncated =
         side.loaded.starts_with(b"PAR1") && matches!(side.decoded, ContentRender::Hex { .. });
     if parquet_truncated {
@@ -88,64 +80,43 @@ pub fn ceiling_hit_chip(
             .map(|c| crate::bytes::format_bytes_int(c as u64))
             .unwrap_or_else(|| "unbounded".into());
         return format!(
-            "parquet truncated at {cap} — raise [tracer.ceiling] tabular or use \"s\" to save"
+            "parquet truncated at {cap}, raise [tracer.ceiling] tabular or use \"s\" to save"
         );
     }
-    legacy_ceiling_hit_chip(side)
+    format!(
+        "loaded {} · ceiling reached, press 's' to save full content",
+        crate::bytes::format_bytes(side.loaded.len() as u64),
+    )
 }
 
-/// Returns the footer chip text for a content side.
-///
-/// For `ContentRender::Tabular` this includes the format name, row count,
-/// and either a percentage of the configured ceiling or "complete".
-/// For all other variants the chip falls back to the stream-status text that
-/// was already rendered before this helper existed (loaded size, in-flight
-/// indicator, etc.), so callers must only invoke this for Tabular content;
-/// the non-Tabular path is provided for completeness and test coverage.
-pub fn footer_chip_text(
-    render: &crate::client::tracer::ContentRender,
-    cfg: &crate::config::TracerCeilingConfig,
-    fetched_bytes: usize,
-) -> String {
-    use crate::client::tracer::ContentRender;
-    match render {
-        ContentRender::Tabular {
-            format,
-            body,
-            truncated,
-            ..
-        } => {
-            let row_count = body.lines().count();
-            let pct = match cfg.tabular {
-                Some(c) if c > 0 => {
-                    format!(
-                        "{}% of {}",
-                        (fetched_bytes * 100) / c,
-                        crate::bytes::format_bytes_int(c as u64)
-                    )
-                }
-                _ => "complete".into(),
-            };
-            let suffix = if *truncated { " · truncated" } else { "" };
-            format!(
-                "{} · {} rows · {}{}",
-                format.label(),
-                row_count,
-                pct,
-                suffix
-            )
-        }
-        // Non-Tabular variants: return an empty string — the caller
-        // (`render_stream_status`) handles these arms inline with the
-        // existing `crate::bytes::format_bytes`-based chip text.
-        _ => String::new(),
-    }
+/// Footer text for a side with tabular content: format, row count, and how
+/// much of the configured ceiling was fetched. Empty for other content.
+pub fn footer_chip_text(side: &SideBuffer, cfg: &crate::config::TracerCeilingConfig) -> String {
+    let ContentRender::Tabular {
+        format, truncated, ..
+    } = &side.decoded
+    else {
+        return String::new();
+    };
+    let pct = match cfg.tabular {
+        Some(c) if c > 0 => format!(
+            "{}% of {}",
+            (side.loaded.len() * 100) / c,
+            crate::bytes::format_bytes_int(c as u64)
+        ),
+        _ => "complete".into(),
+    };
+    let suffix = if *truncated { " · truncated" } else { "" };
+    format!(
+        "{} · {} rows · {pct}{suffix}",
+        format.label(),
+        side.body_line_count(),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::tracer::ContentRender;
     use crate::test_support::{TEST_BACKEND_MEDIUM, TEST_BACKEND_SHORT, test_backend};
     use crate::view::tracer::state::{
         ContentModalHeader, ContentModalState, ContentModalTab, DiffLine, DiffRender, Diffable,
@@ -169,9 +140,18 @@ mod tests {
         }
     }
 
+    fn tabular_side(decoded: ContentRender, fetched: usize) -> SideBuffer {
+        SideBuffer {
+            loaded: vec![0; fetched],
+            decoded,
+            ..SideBuffer::default()
+        }
+    }
+
     fn stub_modal(active: ContentModalTab) -> ContentModalState {
         ContentModalState {
             event_id: 8_471_293,
+            cluster_node_id: None,
             header: stub_header(),
             active_tab: active,
             last_nondiff_tab: ContentModalTab::Input,
@@ -187,8 +167,7 @@ mod tests {
                 in_flight: false,
                 last_error: None,
                 effective_ceiling: None,
-                in_flight_decode: false,
-                in_flight_pretty: false,
+                ..SideBuffer::default()
             },
             output: SideBuffer {
                 loaded: br#"{"orderId":"A-1029","total":329.99,"tax":30.99}"#.to_vec(),
@@ -202,8 +181,7 @@ mod tests {
                 in_flight: false,
                 last_error: None,
                 effective_ceiling: None,
-                in_flight_decode: false,
-                in_flight_pretty: false,
+                ..SideBuffer::default()
             },
             diff_cache: None,
             diff_generation: 0,
@@ -273,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn modal_diff_unified_three_hunks() {
+    fn modal_diff_one_hunk() {
         let mut modal = stub_modal(ContentModalTab::Diff);
         modal.diffable = Diffable::Ok;
         modal.diff_cache = Some(DiffRender {
@@ -319,10 +297,7 @@ mod tests {
                 )
             })
             .unwrap();
-        insta::assert_debug_snapshot!(
-            "modal_diff_unified_three_hunks",
-            terminal.backend().buffer()
-        );
+        insta::assert_debug_snapshot!("modal_diff_one_hunk", terminal.backend().buffer());
     }
 
     #[test]
@@ -427,6 +402,7 @@ mod tests {
                 },
             ],
             current: Some(0),
+            ..Default::default()
         });
         let backend = TestBackend::new(80, 20);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -498,6 +474,7 @@ mod tests {
                 byte_end: 8,
             }],
             current: Some(0),
+            ..Default::default()
         });
         let backend = test_backend(TEST_BACKEND_SHORT);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -530,7 +507,7 @@ mod tests {
             tabular: Some(64 * 1024 * 1024),
             diff: Some(16 * 1024 * 1024),
         };
-        let chip = footer_chip_text(&render, &cfg, /* fetched_bytes */ 1_500);
+        let chip = footer_chip_text(&tabular_side(render, 1_500), &cfg);
         assert!(
             chip.contains("parquet"),
             "expected 'parquet' in chip, got: {chip}"
@@ -557,7 +534,7 @@ mod tests {
             truncated: false,
         };
         let cfg = TracerCeilingConfig::default();
-        let chip = footer_chip_text(&render, &cfg, /* fetched_bytes */ 100);
+        let chip = footer_chip_text(&tabular_side(render, 100), &cfg);
         assert!(
             chip.contains("avro"),
             "expected 'avro' in chip, got: {chip}"
@@ -580,27 +557,11 @@ mod tests {
             truncated: true,
         };
         let cfg = TracerCeilingConfig::default();
-        let chip = footer_chip_text(&render, &cfg, /* fetched_bytes */ 100);
+        let chip = footer_chip_text(&tabular_side(render, 100), &cfg);
         assert!(
             chip.contains("truncated"),
             "expected 'truncated' marker, got: {chip}"
         );
-    }
-
-    #[test]
-    fn footer_chip_for_text_falls_through_to_existing_behavior() {
-        use crate::client::tracer::ContentRender;
-        use crate::config::TracerCeilingConfig;
-        let render = ContentRender::Text {
-            text: "hello".into(),
-            pretty_printed: false,
-        };
-        let cfg = TracerCeilingConfig::default();
-        let chip = footer_chip_text(&render, &cfg, 5);
-        // Non-Tabular variants return an empty string from this helper;
-        // the stream-status renderer handles them inline. Just confirm
-        // that calling the helper does not panic.
-        let _ = chip;
     }
 
     #[test]
@@ -624,8 +585,7 @@ mod tests {
             in_flight: false,
             last_error: None,
             effective_ceiling: Some(Some(64 * 1024 * 1024)),
-            in_flight_decode: false,
-            in_flight_pretty: false,
+            ..SideBuffer::default()
         };
         let cfg = TracerCeilingConfig {
             text: Some(4 * 1024 * 1024),
@@ -651,9 +611,6 @@ mod tests {
 
     #[test]
     fn ceiling_hit_chip_for_text_uses_existing_message() {
-        // Sanity check: text content with ceiling_hit still produces the
-        // pre-existing chip text (whatever it is). The new helper should
-        // route non-parquet-truncated cases to the legacy chip.
         use crate::client::tracer::ContentRender;
         use crate::config::TracerCeilingConfig;
         let buf = SideBuffer {
@@ -667,8 +624,7 @@ mod tests {
             in_flight: false,
             last_error: None,
             effective_ceiling: Some(Some(4 * 1024 * 1024)),
-            in_flight_decode: false,
-            in_flight_pretty: false,
+            ..SideBuffer::default()
         };
         let cfg = TracerCeilingConfig::default();
         let chip = ceiling_hit_chip(&buf, &cfg);
@@ -676,7 +632,7 @@ mod tests {
             !chip.contains("parquet truncated"),
             "text content should NOT use parquet message"
         );
-        // The exact text isn't asserted here — just that it's not the parquet variant.
+        // The exact text isn't asserted here, just that it's not the parquet variant.
     }
 
     #[test]
@@ -709,5 +665,87 @@ mod tests {
             "modal_tabular_ceiling_hit_parquet_chip",
             terminal.backend().buffer()
         );
+    }
+
+    fn draw(modal: &mut ContentModalState) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        let cfg = crate::config::TracerCeilingConfig::default();
+        terminal.draw(|f| render(f, f.area(), modal, &cfg)).unwrap();
+        format!("{}", terminal.backend())
+    }
+
+    fn diff_modal(input: &str, output: &str) -> ContentModalState {
+        let mut modal = stub_modal(ContentModalTab::Diff);
+        modal.diff_cache = Some(crate::view::tracer::state::compute_diff_cache(
+            input,
+            output,
+            &crate::config::TracerCeilingConfig::default(),
+        ));
+        modal
+    }
+
+    #[test]
+    fn diff_shows_the_first_line_of_a_hunk() {
+        let out = draw(&mut diff_modal("old-line\n", "new-line\n"));
+        assert!(out.contains("@@ input L1"), "{out}");
+        assert!(out.contains("- old-line"), "{out}");
+        assert!(out.contains("+ new-line"), "{out}");
+    }
+
+    #[test]
+    fn diff_shows_later_hunk_headers_after_scrolling() {
+        let input: String = (0..60).map(|i| format!("line-{i}\n")).collect();
+        let output = input
+            .replace("line-5\n", "changed-5\n")
+            .replace("line-50\n", "changed-50\n");
+        let mut modal = diff_modal(&input, &output);
+        let second = modal.diff_cache.as_ref().unwrap().hunks[1].line_idx as usize;
+        modal.scroll.vertical.offset = second - 1;
+        let out = draw(&mut modal);
+        assert!(out.contains("@@ input L48"), "{out}");
+    }
+
+    #[test]
+    fn tabs_are_expanded_in_text_and_diff() {
+        let mut modal = stub_modal(ContentModalTab::Input);
+        modal.input.decoded = ContentRender::Text {
+            text: "a\tb".into(),
+            pretty_printed: false,
+        };
+        assert!(draw(&mut modal).contains("a   b"));
+        assert!(draw(&mut diff_modal("a\tb\n", "a\tc\n")).contains("- a   b"));
+    }
+
+    #[test]
+    fn stale_match_offsets_do_not_panic() {
+        let mut modal = stub_modal(ContentModalTab::Input);
+        modal.input.decoded = ContentRender::Text {
+            text: "\u{00e9}\u{00e9}".into(),
+            pretty_printed: false,
+        };
+        modal.search = Some(crate::widget::search::SearchState {
+            query: "x".into(),
+            committed: true,
+            matches: vec![crate::widget::search::MatchSpan {
+                line_idx: 0,
+                byte_start: 1,
+                byte_end: 3,
+            }],
+            current: Some(0),
+            ..Default::default()
+        });
+        draw(&mut modal);
+    }
+
+    #[test]
+    fn body_says_what_it_is_waiting_for() {
+        let mut modal = stub_modal(ContentModalTab::Input);
+        modal.input.decoded = ContentRender::Empty;
+        modal.input.in_flight = true;
+        assert!(draw(&mut modal).contains("loading content"));
+        modal.input.in_flight = false;
+        modal.input.loaded = b"PAR1".to_vec();
+        modal.input.in_flight_decode = true;
+        assert!(draw(&mut modal).contains("decoding"));
     }
 }

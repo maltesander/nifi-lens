@@ -1,9 +1,9 @@
 //! Integration tests for the parameter-context feature. Runs against the live
 //! fixture (`./integration-tests/run.sh`) on both NiFi 2.6.0 (floor) and
-//! 2.10.0 (ceiling).
+//! 2.13.0 (ceiling).
 //!
-//! These tests exercise the data path — `parameter_context_bindings_batch`,
-//! `fetch_chain`, `browser_processor_detail` — not the TUI surface (which is
+//! These tests exercise the data path (`parameter_context_bindings_batch`,
+//! `fetch_chain`, `browser_processor_detail`), not the TUI surface (which is
 //! covered by snapshot tests at the unit level). The fixture must contain
 //! the orders-pipeline 5-context hierarchy created by the seeder's
 //! `fixture::parameter_contexts` module:
@@ -28,7 +28,7 @@
 //!   - `orders-pipeline/sink-apac`  → `fixture-pc-region-apac`  (depth 3)
 //!
 //! Note: when the fixture is seeded with `--break-after 0s`, the orders
-//! `usd_rate` parameter is mutated from `"1.0827"` to `"oops"` — the
+//! `usd_rate` parameter is mutated from `"1.0827"` to `"oops"`: the
 //! headline failure narrative. These tests therefore avoid asserting on
 //! `usd_rate`'s value (only its presence) so they pass against either
 //! state.
@@ -39,7 +39,7 @@ use std::sync::Arc;
 
 use nifi_lens::client::parameter_context::{ChainFetchResult, fetch_chain};
 use nifi_lens::client::{NifiClient, NodeKind, RawNode};
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 use tokio::sync::RwLock;
 
 #[path = "common/mod.rs"]
@@ -55,7 +55,6 @@ fn it_context(version: &str) -> ResolvedContext {
         name: context_for(version),
         url: format!("https://localhost:{}", port_for(version)),
         auth: ResolvedAuth::Password { username, password },
-        version_strategy: VersionStrategy::Closest,
         insecure_tls: false,
         ca_cert_path: Some(ca_path.into()),
         proxied_entities_chain: None,
@@ -353,7 +352,7 @@ async fn fetch_chain_resolves_depth_three_chain_for_sink_eu() {
             );
         }
 
-        // Spot-check the compliance_tag value — this distinguishes the
+        // Spot-check the compliance_tag value: this distinguishes the
         // three regional contexts from each other.
         let compliance = region
             .parameters
@@ -452,7 +451,7 @@ async fn resolved_chain_region_filter_is_overridden_by_region_eu() {
     }
 }
 
-// ─── Test 5: db_password is sensitive — value withheld by fetch_chain ────────
+// ─── Test 5: db_password is sensitive: value withheld by fetch_chain ────────
 
 #[tokio::test(flavor = "current_thread")]
 #[ignore]
@@ -476,7 +475,7 @@ async fn resolved_chain_db_password_is_sensitive_and_value_withheld() {
             .await;
 
         // Resolve through the transform binding so `db_password` is
-        // reached via the orders→platform inheritance edge — that's
+        // reached via the orders→platform inheritance edge: that's
         // the chain-depth-2 sensitive-resolution path the fixture is
         // designed to exercise.
         let pg_id = find_pg_id_by_path(&snap.nodes, "orders-pipeline/transform")
@@ -661,7 +660,7 @@ async fn processor_property_contains_param_reference() {
                 "{prop_name} must contain {needle} on {version}, got: {value:?}"
             );
 
-            // The scanner must NOT return `None`/`Escaped` — these are
+            // The scanner must NOT return `None`/`Escaped`: these are
             // legitimate `#{name}` references and must drive the
             // cross-link annotation.
             let scan = scan_param_refs(value);

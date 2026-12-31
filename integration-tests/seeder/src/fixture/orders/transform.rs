@@ -1,4 +1,4 @@
-//! transform/ child PG — bound to fixture-pc-orders.
+//! transform/ child PG: bound to fixture-pc-orders.
 //!
 //! Stages, in order:
 //!   incoming-orders (input port)
@@ -8,13 +8,13 @@
 //!   UpdateRecord-mark-deleted      (order_id rewrites for CANCELLED rows)
 //!   UpdateRecord-fx-rate           (subtotal_usd = subtotal_local * `#{usd_rate}`)
 //!   UpdateAttribute-tag-retries    (sets `_max_retries = #{retry_max}`,
-//!                                   `_secret = #{db_password}` — exercises [S])
+//!                                   `_secret = #{db_password}`: exercises the sensitive flag)
 //!   RouteOnAttribute-region        (region IN [EU, US, APAC])
 //!   out-eu / out-us / out-apac / out-failed (output ports)
 //!
 //! Failure relationship of UpdateRecord-fx-rate routes to out-failed.
 
-use nifi_rust_client::dynamic::DynamicClient;
+use nifi_rust_client::NifiClient;
 
 use crate::entities::{make_processor, props};
 use crate::error::Result;
@@ -35,7 +35,7 @@ pub struct TransformIds {
 }
 
 pub async fn seed(
-    client: &DynamicClient,
+    client: &NifiClient,
     orders_pg_id: &str,
     contexts: &OrdersContextIds,
     service_ids: &ServiceIds,
@@ -150,8 +150,8 @@ pub async fn seed(
                 // `:toNumber()` throws when `#{usd_rate}` resolves to a
                 // non-numeric value (e.g. `"oops"` after `break_::apply_break`),
                 // routing the whole flowfile to `failure`. The `failure`
-                // relationship is wired to TWO downstream connections below
-                // — `deadletter` (where LogAttribute-WARN fires bulletins) and
+                // relationship is wired to TWO downstream connections below,
+                // `deadletter` (where LogAttribute-WARN fires bulletins) and
                 // `tag-retries` (so the cloned flowfile continues down the
                 // main path to the sinks). NiFi clones a flowfile across
                 // multi-connection relationships, so we get bulletins AND
@@ -162,7 +162,7 @@ pub async fn seed(
                 ),
             ]),
             None,
-            vec![], // Do NOT auto-terminate `failure` — we route it.
+            vec![], // Do NOT auto-terminate `failure`: we route it.
         ),
         "UpdateRecord-fx-rate",
     )
@@ -175,8 +175,8 @@ pub async fn seed(
             "UpdateAttribute-tag-retries",
             "org.apache.nifi.processors.attributes.UpdateAttribute",
             // _audit_endpoint references a parameter from the platform
-            // tier (resolved via the orders -> platform inheritance chain
-            // — exercises chain-depth-2 cross-link annotation).
+            // tier (resolved via the orders -> platform inheritance chain,
+            // exercises chain-depth-2 cross-link annotation).
             //
             // We deliberately do NOT reference #{db_password} here even
             // though the spec suggested it: NiFi rejects validation on
@@ -188,7 +188,7 @@ pub async fn seed(
             // context modal where the flag is visible regardless of
             // processor references.
             // Also set a `region_filter` flowfile attribute by resolving
-            // the parameter — the downstream RouteOnAttribute reads
+            // the parameter: the downstream RouteOnAttribute reads
             // `${region_filter}` (NiFi EL flowfile-attribute syntax),
             // not `#{region_filter}` (parameter syntax). At the
             // transform tier the parameter resolves to "EU,US,APAC",
@@ -220,7 +220,7 @@ pub async fn seed(
             "RouteOnAttribute-region",
             "org.apache.nifi.processors.standard.RouteOnAttribute",
             // Default Routing Strategy ("Route to Property name") emits
-            // one relationship per dynamic property — flowfiles clone to
+            // one relationship per dynamic property: flowfiles clone to
             // every matching downstream. The "Route to 'matched' if all
             // match" strategy would collapse these into a single
             // `matched`/`unmatched` pair, breaking the per-region
@@ -377,7 +377,7 @@ pub async fn seed(
     .await?;
 
     // Border ports (incoming-orders + the four out-* ports) are NOT
-    // started here — they need the cross-PG wiring orders::seed adds
+    // started here. They need the cross-PG wiring orders::seed adds
     // afterwards. orders::seed starts every border port once the
     // parent-level connections are in place.
     for (id, name) in [

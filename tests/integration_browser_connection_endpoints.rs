@@ -17,7 +17,7 @@
 //! noise into the assertion set.
 
 use nifi_lens::client::{NifiClient, NodeKind, RawNode};
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 
 #[path = "common/mod.rs"]
 mod common;
@@ -32,7 +32,6 @@ fn it_context(version: &str) -> ResolvedContext {
         name: context_for(version),
         url: format!("https://localhost:{}", port_for(version)),
         auth: ResolvedAuth::Password { username, password },
-        version_strategy: VersionStrategy::Closest,
         insecure_tls: false,
         ca_cert_path: Some(ca_path.into()),
         proxied_entities_chain: None,
@@ -81,7 +80,7 @@ async fn integration_per_pg_connections_populate_endpoint_ids() {
         let ctx = it_context(version);
         let client = NifiClient::connect(&ctx).await.unwrap();
 
-        // Root PG status gives the arena skeleton — every connection row
+        // Root PG status gives the arena skeleton: every connection row
         // (with blank source_id/destination_id, since NiFi's recursive
         // status endpoint leaves them null) plus the list of every PG
         // the store needs to fan the per-PG `/connections` call over.
@@ -107,7 +106,7 @@ async fn integration_per_pg_connections_populate_endpoint_ids() {
 
         // Issue the same per-PG fetch the cluster-store fetcher does in
         // production, but only for the transform PG. Every connection
-        // returned must have both endpoint ids populated — that's the
+        // returned must have both endpoint ids populated: that's the
         // contract the Browser reducer relies on to wire cross-links.
         let conns = client
             .processgroups()

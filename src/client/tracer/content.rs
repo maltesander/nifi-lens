@@ -11,7 +11,7 @@
 use super::{ContentRender, TabularFormat};
 
 /// Cap on the byte slice fed to [`hex_dump`] for the Hex fallback. We
-/// only ever show the head of the body — the modal's `Hex` view exists
+/// only ever show the head of the body. The modal's `Hex` view exists
 /// to confirm "this is binary" rather than to display the full payload.
 const HEX_PREVIEW_BYTES: usize = 4096;
 
@@ -59,7 +59,7 @@ const DECODER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Run `f` on a worker thread, return its result, or surface a timeout
 /// error after [`DECODER_TIMEOUT`]. The worker thread is detached on
-/// timeout — its `bytes` Vec is dropped when the thread eventually
+/// timeout. Its `bytes` Vec is dropped when the thread eventually
 /// finishes; no double-free risk because the bytes were moved in.
 fn decode_with_timeout<F, T>(
     label: &'static str,
@@ -111,7 +111,7 @@ pub fn looks_like_json(bytes: &[u8]) -> bool {
 }
 
 /// Streaming JSON pretty-printer. Avoids the `serde_json::Value`
-/// round-trip — pipes a `Deserializer` directly into a
+/// round-trip: pipes a `Deserializer` directly into a
 /// `Serializer::pretty` via `serde_transcode`. For 2 MiB of nested
 /// JSON this is roughly an order of magnitude faster than the
 /// `from_str::<Value>` + `to_string_pretty` path because no
@@ -143,27 +143,39 @@ pub fn classify_text_or_hex_no_pretty(bytes: Vec<u8>) -> ContentRender {
     if bytes.is_empty() {
         return ContentRender::Empty;
     }
-    match String::from_utf8(bytes) {
+    match text_from_utf8(bytes) {
         Ok(text) => ContentRender::Text {
             text,
             pretty_printed: false,
         },
-        Err(err) => {
-            let bytes = err.into_bytes();
-            ContentRender::Hex {
-                first_4k: hex_dump(&bytes[..bytes.len().min(HEX_PREVIEW_BYTES)]),
-            }
-        }
+        Err(bytes) => ContentRender::Hex {
+            first_4k: hex_dump(&bytes[..bytes.len().min(HEX_PREVIEW_BYTES)]),
+        },
     }
 }
 
-/// Today's classifier body, extracted so [`classify_content`] can call
-/// it after the magic-byte sniff fails.
+/// Decode UTF-8 text, or give the bytes back when they are not text.
+///
+/// Previews, chunks and ceilings cut the content at a byte offset, which can be
+/// inside a character. Such an incomplete last character is dropped.
+fn text_from_utf8(bytes: Vec<u8>) -> Result<String, Vec<u8>> {
+    String::from_utf8(bytes).or_else(|err| {
+        let utf8 = err.utf8_error();
+        let mut bytes = err.into_bytes();
+        if utf8.error_len().is_some() || utf8.valid_up_to() == 0 {
+            return Err(bytes);
+        }
+        bytes.truncate(utf8.valid_up_to());
+        String::from_utf8(bytes).map_err(|err| err.into_bytes())
+    })
+}
+
+/// Classify content that has no tabular magic bytes.
 fn classify_text_or_hex(bytes: Vec<u8>) -> ContentRender {
     if bytes.is_empty() {
         return ContentRender::Empty;
     }
-    match String::from_utf8(bytes) {
+    match text_from_utf8(bytes) {
         Ok(text) => match pretty_print_json(text.as_bytes()) {
             Some(p) if p != text => ContentRender::Text {
                 text: p,
@@ -174,12 +186,9 @@ fn classify_text_or_hex(bytes: Vec<u8>) -> ContentRender {
                 pretty_printed: false,
             },
         },
-        Err(err) => {
-            let bytes = err.into_bytes();
-            ContentRender::Hex {
-                first_4k: hex_dump(&bytes[..bytes.len().min(HEX_PREVIEW_BYTES)]),
-            }
-        }
+        Err(bytes) => ContentRender::Hex {
+            first_4k: hex_dump(&bytes[..bytes.len().min(HEX_PREVIEW_BYTES)]),
+        },
     }
 }
 
@@ -222,16 +231,50 @@ const TABULAR_BODY_LIMIT: usize = 128 * crate::bytes::MIB as usize;
 /// Maximum number of records decoded per side. Internal safety cap.
 const TABULAR_RECORD_LIMIT: usize = 50_000;
 
+/// Rows decoded at once. Small, because a dictionary-encoded column can expand
+/// to far more memory than the file has bytes.
+const PARQUET_BATCH_ROWS: usize = 64;
+
+/// A write target that fails when it would grow past `limit` bytes.
+struct CappedBuffer {
+    data: Vec<u8>,
+    limit: usize,
+    overflowed: bool,
+}
+
+impl CappedBuffer {
+    fn new(limit: usize) -> Self {
+        Self {
+            data: Vec::new(),
+            limit,
+            overflowed: false,
+        }
+    }
+}
+
+impl std::io::Write for CappedBuffer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.data.len().saturating_add(buf.len()) > self.limit {
+            self.overflowed = true;
+            return Err(std::io::Error::other("decoded content is too large"));
+        }
+        self.data.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Decode an Avro Object Container File into `ContentRender::Tabular`.
 ///
 /// Errors only on malformed containers, unsupported schemas, or
-/// decoder failures — callers (notably `classify_content`) are
+/// decoder failures: callers (notably `classify_content`) are
 /// expected to catch the error and render `Hex` instead.
 pub fn decode_avro(
     bytes: &[u8],
 ) -> Result<ContentRender, Box<dyn std::error::Error + Send + Sync>> {
-    use std::fmt::Write as _;
-
     let reader = apache_avro::Reader::new(bytes)?;
     let schema_summary = format_avro_schema(reader.writer_schema());
 
@@ -247,10 +290,19 @@ pub fn decode_avro(
             truncated = true;
             break;
         }
-        let value = value?;
+        let value = match value {
+            Ok(value) => value,
+            // The content was cut at the ceiling. Keep the complete records.
+            Err(err) if idx > 0 => {
+                tracing::debug!(error = %err, records = idx, "avro content ends early");
+                truncated = true;
+                break;
+            }
+            Err(err) => return Err(err.into()),
+        };
         let json: serde_json::Value = apache_avro::from_value(&value)?;
-        let line = serde_json::to_string(&json)?;
-        writeln!(&mut body, "{line}").expect("writeln to String is infallible");
+        body.push_str(&serde_json::to_string(&json)?);
+        body.push('\n');
     }
 
     if body.ends_with('\n') {
@@ -293,7 +345,7 @@ fn format_avro_type(schema: &apache_avro::Schema) -> String {
         Schema::Double => "double".into(),
         Schema::Bytes => "bytes".into(),
         Schema::String => "string".into(),
-        Schema::Uuid => "uuid".into(),
+        Schema::Uuid(_) => "uuid".into(),
         Schema::Date => "date".into(),
         Schema::TimeMillis => "time-millis".into(),
         Schema::TimeMicros => "time-micros".into(),
@@ -303,7 +355,7 @@ fn format_avro_type(schema: &apache_avro::Schema) -> String {
         Schema::LocalTimestampMillis => "local-timestamp-millis".into(),
         Schema::LocalTimestampMicros => "local-timestamp-micros".into(),
         Schema::LocalTimestampNanos => "local-timestamp-nanos".into(),
-        Schema::Duration => "duration".into(),
+        Schema::Duration(_) => "duration".into(),
         Schema::Decimal(_) => "decimal".into(),
         Schema::BigDecimal => "big-decimal".into(),
         Schema::Array(inner) => format!("array<{}>", format_avro_type(&inner.items)),
@@ -312,10 +364,10 @@ fn format_avro_type(schema: &apache_avro::Schema) -> String {
             let parts: Vec<String> = u.variants().iter().map(format_avro_type).collect();
             format!("union<{}>", parts.join("|"))
         }
-        Schema::Record(r) => format!("record<{}>", r.name.name),
-        Schema::Enum(e) => format!("enum<{}>", e.name.name),
-        Schema::Fixed(f) => format!("fixed<{}>", f.name.name),
-        Schema::Ref { name } => format!("ref<{}>", name.name),
+        Schema::Record(r) => format!("record<{}>", r.name.name()),
+        Schema::Enum(e) => format!("enum<{}>", e.name.name()),
+        Schema::Fixed(f) => format!("fixed<{}>", f.name.name()),
+        Schema::Ref { name } => format!("ref<{}>", name.name()),
         // Catch-all for Schema variants added in future apache-avro releases:
         // degrade gracefully to "?" rather than failing to compile.
         #[allow(unreachable_patterns)]
@@ -340,7 +392,7 @@ pub fn decode_parquet(
     let arrow_schema = builder.schema().clone();
     let schema_summary = format_arrow_schema(&arrow_schema);
 
-    let reader = builder.with_batch_size(1024).build()?;
+    let reader = builder.with_batch_size(PARQUET_BATCH_ROWS).build()?;
 
     // Serialise each batch to a temporary buffer, check limits, then accumulate.
     // This two-phase (per-batch temp buffer → accumulator) approach avoids a
@@ -354,20 +406,31 @@ pub fn decode_parquet(
     for batch_result in reader {
         let batch = batch_result?;
         // Pre-check both limits BEFORE serialising this batch. The byte limit
-        // is "soft" — see `decode_avro` for the same pattern.
+        // is "soft", see `decode_avro` for the same pattern.
         if decoded_records + batch.num_rows() > TABULAR_RECORD_LIMIT
             || body_bytes.len() >= TABULAR_BODY_LIMIT
         {
             truncated = true;
             break;
         }
-        let mut chunk: Vec<u8> = Vec::new();
-        {
+        let mut chunk = CappedBuffer::new(TABULAR_BODY_LIMIT - body_bytes.len());
+        let written = {
             let mut writer = arrow::json::LineDelimitedWriter::new(&mut chunk);
-            writer.write(&batch)?;
-            writer.finish()?;
+            writer.write(&batch).and_then(|()| writer.finish())
+        };
+        if chunk.overflowed {
+            // Keep only complete lines.
+            let end = chunk
+                .data
+                .iter()
+                .rposition(|b| *b == b'\n')
+                .map_or(0, |i| i + 1);
+            body_bytes.extend_from_slice(&chunk.data[..end]);
+            truncated = true;
+            break;
         }
-        body_bytes.extend_from_slice(&chunk);
+        written?;
+        body_bytes.extend_from_slice(&chunk.data);
         decoded_records += batch.num_rows();
     }
 
@@ -414,25 +477,6 @@ mod tests {
     }
 
     #[test]
-    fn classify_plain_utf8_is_text() {
-        match classify_content(b"hello world".to_vec()) {
-            ContentRender::Text { text, .. } => assert_eq!(text, "hello world"),
-            other => panic!("got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn classify_json_is_prettyprinted_text() {
-        match classify_content(br#"{"a":1,"b":[2,3]}"#.to_vec()) {
-            ContentRender::Text { text, .. } => {
-                assert!(text.contains("\"a\": 1"));
-                assert!(text.contains('\n'));
-            }
-            other => panic!("got {other:?}"),
-        }
-    }
-
-    #[test]
     fn classify_invalid_utf8_is_hex() {
         let bytes = vec![0xff, 0x00, 0x61, 0xfe];
         match classify_content(bytes) {
@@ -442,8 +486,55 @@ mod tests {
     }
 
     #[test]
-    fn classify_content_empty_returns_empty() {
-        assert!(matches!(classify_content(Vec::new()), ContentRender::Empty));
+    fn text_cut_inside_a_character_stays_text() {
+        let mut bytes = "größe".repeat(3).into_bytes();
+        bytes.truncate(4); // cuts "ß" in half
+        for render in [
+            classify_content(bytes.clone()),
+            classify_text_or_hex_no_pretty(bytes),
+        ] {
+            match render {
+                ContentRender::Text { text, .. } => assert_eq!(text, "grö"),
+                other => panic!("expected Text, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn avro_cut_inside_a_later_block_keeps_complete_records() {
+        use apache_avro::{Schema, Writer, types::Record};
+        let schema = Schema::parse_str(
+            r#"{"type":"record","name":"R","fields":[{"name":"id","type":"long"}]}"#,
+        )
+        .unwrap();
+        let mut writer = Writer::new(&schema, Vec::new()).unwrap();
+        for id in 0..2i64 {
+            let mut rec = Record::new(&schema).unwrap();
+            rec.put("id", id);
+            writer.append_value(rec).unwrap();
+            writer.flush().unwrap(); // one block per record
+        }
+        let mut bytes = writer.into_inner().unwrap();
+        bytes.truncate(bytes.len() - 4);
+        match decode_avro(&bytes).unwrap() {
+            ContentRender::Tabular {
+                body, truncated, ..
+            } => {
+                assert_eq!(body, r#"{"id":0}"#);
+                assert!(truncated);
+            }
+            other => panic!("expected Tabular, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn capped_buffer_rejects_a_write_past_the_limit() {
+        use std::io::Write as _;
+        let mut buf = CappedBuffer::new(4);
+        buf.write_all(b"abc").unwrap();
+        assert!(buf.write_all(b"de").is_err());
+        assert!(buf.overflowed);
+        assert_eq!(buf.data, b"abc");
     }
 
     #[test]
@@ -490,17 +581,6 @@ mod tests {
                 assert!(!pretty_printed);
             }
             other => panic!("expected Text, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn classify_content_non_utf8_hex() {
-        let bytes = vec![0xff, 0xfe, 0xfd];
-        match classify_content(bytes) {
-            ContentRender::Hex { first_4k } => {
-                assert!(first_4k.contains("ff fe fd"));
-            }
-            other => panic!("expected Hex, got {other:?}"),
         }
     }
 
@@ -561,13 +641,13 @@ mod tests {
             {"name":"active","type":"boolean"}
         ]}"#;
         let schema = Schema::parse_str(schema_json).unwrap();
-        let mut writer = Writer::new(&schema, Vec::new());
+        let mut writer = Writer::new(&schema, Vec::new()).unwrap();
         for i in 0..records {
             let mut rec = Record::new(&schema).unwrap();
             rec.put("id", i as i64);
             rec.put("name", format!("user-{i}"));
             rec.put("active", i % 2 == 0);
-            writer.append(rec).unwrap();
+            writer.append_value(rec).unwrap();
         }
         writer.into_inner().unwrap()
     }

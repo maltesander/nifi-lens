@@ -1,15 +1,19 @@
-//! DynamicClient construction with TLS, auth, and version-strategy options.
+//! NifiClient construction with TLS, proxy and auth options.
 
-use nifi_rust_client::NifiClientBuilder;
+use std::time::Duration;
+
 use nifi_rust_client::config::auth::{PasswordAuth, StaticTokenAuth};
-use nifi_rust_client::dynamic::{DynamicClient, VersionResolutionStrategy};
+use nifi_rust_client::{NifiClient, NifiClientBuilder};
 use snafu::ResultExt as _;
 
 use crate::client::classify_or_fallback;
-use crate::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use crate::config::{ResolvedAuth, ResolvedContext};
 use crate::error::{CaCertReadFailedSnafu, NifiLensError};
 
-pub fn build_dynamic_client(ctx: &ResolvedContext) -> Result<DynamicClient, NifiLensError> {
+/// How long to wait for a TCP connection. The library has no limit by default.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub fn build_client(ctx: &ResolvedContext) -> Result<NifiClient, NifiLensError> {
     let mut builder = NifiClientBuilder::new(&ctx.url).map_err(|err| {
         classify_or_fallback(&ctx.name, Box::new(err), |source| {
             NifiLensError::ClientBuildFailed {
@@ -18,6 +22,8 @@ pub fn build_dynamic_client(ctx: &ResolvedContext) -> Result<DynamicClient, Nifi
             }
         })
     })?;
+
+    builder = builder.connect_timeout(CONNECT_TIMEOUT);
 
     // TLS configuration.
     if ctx.insecure_tls {
@@ -47,22 +53,15 @@ pub fn build_dynamic_client(ctx: &ResolvedContext) -> Result<DynamicClient, Nifi
             })?;
     }
 
-    // HTTP proxy routing (validated as parseable URLs at config load time).
-    // parse() is infallible here: loader::validate_proxy_urls already accepted it.
-    if let Some(ref raw) = ctx.proxy_url
-        && let Ok(url) = url::Url::parse(raw)
-    {
-        builder = builder.proxy(url);
+    // HTTP proxy routing.
+    if let Some(raw) = &ctx.proxy_url {
+        builder = builder.proxy(parse_proxy_url(ctx, "proxy_url", raw)?);
     }
-    if let Some(ref raw) = ctx.http_proxy_url
-        && let Ok(url) = url::Url::parse(raw)
-    {
-        builder = builder.http_proxy(url);
+    if let Some(raw) = &ctx.http_proxy_url {
+        builder = builder.http_proxy(parse_proxy_url(ctx, "http_proxy_url", raw)?);
     }
-    if let Some(ref raw) = ctx.https_proxy_url
-        && let Ok(url) = url::Url::parse(raw)
-    {
-        builder = builder.https_proxy(url);
+    if let Some(raw) = &ctx.https_proxy_url {
+        builder = builder.https_proxy(parse_proxy_url(ctx, "https_proxy_url", raw)?);
     }
 
     // Proxied entities chain.
@@ -86,13 +85,11 @@ pub fn build_dynamic_client(ctx: &ResolvedContext) -> Result<DynamicClient, Nifi
             builder = builder.auth_provider(StaticTokenAuth::new(token));
         }
         ResolvedAuth::Mtls { .. } => {
-            // mTLS uses the client cert for auth — no auth provider needed.
+            // mTLS uses the client cert for auth, no auth provider needed.
         }
     }
 
-    builder = builder.version_strategy(map_version_strategy(ctx.version_strategy));
-
-    builder.build_dynamic().map_err(|err| {
+    builder.build().map_err(|err| {
         classify_or_fallback(&ctx.name, Box::new(err), |source| {
             NifiLensError::ClientBuildFailed {
                 context: ctx.name.clone(),
@@ -102,10 +99,14 @@ pub fn build_dynamic_client(ctx: &ResolvedContext) -> Result<DynamicClient, Nifi
     })
 }
 
-fn map_version_strategy(s: VersionStrategy) -> VersionResolutionStrategy {
-    match s {
-        VersionStrategy::Strict => VersionResolutionStrategy::Strict,
-        VersionStrategy::Closest => VersionResolutionStrategy::Closest,
-        VersionStrategy::Latest => VersionResolutionStrategy::Latest,
-    }
+/// Never falls back to a direct connection: that would send the credentials
+/// around the proxy the user asked for.
+fn parse_proxy_url(
+    ctx: &ResolvedContext,
+    field: &str,
+    raw: &str,
+) -> Result<url::Url, NifiLensError> {
+    url::Url::parse(raw).map_err(|err| NifiLensError::ConfigInvalid {
+        detail: format!("context {:?}: {field} is not a valid URL: {err}", ctx.name),
+    })
 }

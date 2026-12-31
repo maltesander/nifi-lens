@@ -4,13 +4,11 @@
 //! [`fetcher`] task per [`ClusterEndpoint`] runs on the multi-thread
 //! tokio runtime, writes results into a shared [`ClusterSnapshot`]
 //! through [`ClusterStore`], and emits `AppEvent::ClusterUpdate` so
-//! the UI loop can fan out `AppEvent::ClusterChanged(endpoint)` to
-//! subscribed views.
+//! the UI loop can apply it and refresh the views.
 //!
 //! Cadences come from [`ClusterPollingConfig`] and are scaled
-//! adaptively with jitter. Three endpoints — `RootPgStatus`,
-//! `ControllerServices`, and `ConnectionsByPg` — are subscriber-gated
-//! and park when no view needs them; the [`SubscriberRegistry`]
+//! adaptively with jitter. Some endpoints are subscriber-gated: they
+//! park when no view needs them. The [`SubscriberRegistry`]
 //! tracks that gating. On context switch the main loop calls
 //! [`ClusterStore::shutdown`] and rebuilds the store with the new
 //! client.
@@ -51,7 +49,7 @@ pub enum ClusterEndpoint {
 }
 
 impl ClusterEndpoint {
-    /// Total count — used to size fixed arrays like
+    /// Total count: used to size fixed arrays like
     /// `[AtomicUsize; ClusterEndpoint::COUNT]`.
     pub const COUNT: usize = 12;
 

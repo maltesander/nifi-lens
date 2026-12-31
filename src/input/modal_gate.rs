@@ -1,7 +1,5 @@
 //! Generic shadow-gate dispatch for modal verbs. Each modal implements
 //! `ModalGate` once; `KeyMap::translate` chains them via `try_dispatch::<G>`.
-//! Replaces the near-identical `if … modal_open && view == … { … }` branches
-//! that lived inline in `translate()` before this refactor.
 
 use crate::app::state::{AppState, ViewId};
 use crate::input::{AppAction, FocusAction, InputEvent, Verb, ViewVerb, chord_matches};
@@ -13,7 +11,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 /// modals own all their own keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollPassthrough {
-    /// Modal owns every key — return `Unmapped` after a verb-table miss.
+    /// Modal owns every key. Return `Unmapped` after a verb-table miss.
     None,
     /// Modal lets the listed `FocusAction` keys through to the focus
     /// dispatcher.
@@ -222,7 +220,7 @@ impl ModalGate for AccessModalGate {
 
     fn is_active(state: &AppState) -> bool {
         // Active only when no deeper modal is open. The
-        // IdentityModalGate takes precedence — chained ahead in
+        // IdentityModalGate takes precedence, chained ahead in
         // KeyMap::translate.
         state.browser.access_modal.is_some()
             && state.browser.identity_modal.is_none()
@@ -291,9 +289,6 @@ impl ModalGate for IdentityModalGate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    // Compile-time test: `ModalGate` is object-safe-adjacent (associated
-    // types prevent dyn use, but the bounds chain compiles).
-    fn _trait_compiles<G: ModalGate>(_p: std::marker::PhantomData<G>) {}
 
     #[test]
     fn content_modal_gate_inactive_on_fresh_state() {

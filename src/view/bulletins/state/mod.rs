@@ -1,8 +1,8 @@
 //! Pure state for the Bulletins tab.
 //!
 //! Everything here is synchronous and no-I/O. The fetcher lives in
-//! `ClusterStore` — `redraw_bulletins` mirrors its ring + meta into
-//! `BulletinsState` on every `ClusterChanged(Bulletins)` event.
+//! `ClusterStore`, `redraw_bulletins` mirrors its ring + meta into
+//! `BulletinsState` on every bulletins update.
 
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, SystemTime};
@@ -17,27 +17,18 @@ pub use crate::widget::search::{MatchSpan, SearchState, compute_matches};
 /// bulletin message. NiFi emits this prefix on every bulletin; it eats
 /// ~50 characters of horizontal space and hides the signal.
 ///
-/// Returns the suffix after the first `[id=<anything>] ` group found at
-/// the start of the string (after an arbitrary name). On any mismatch
-/// (no `[id=`, no matching `]`, no trailing space) the full original
-/// string is returned.
+/// The name in front is the class name of the component, so it has no
+/// spaces. A reference later in the text is part of the message. Without
+/// such a prefix the message is returned unchanged.
 pub fn strip_component_prefix(msg: &str) -> &str {
-    let Some(id_start) = msg.find("[id=") else {
-        return msg;
-    };
-    // Everything before `[id=` is the component name. Any content is fine;
-    // we don't validate it.
-    let after_id = &msg[id_start + "[id=".len()..];
-    let Some(close_rel) = after_id.find(']') else {
-        return msg;
-    };
-    let rest = &after_id[close_rel + 1..];
-    // Require exactly one trailing ASCII whitespace after the `]`.
-    let mut chars = rest.chars();
-    match chars.next() {
-        Some(c) if c.is_ascii_whitespace() => chars.as_str(),
-        _ => msg,
-    }
+    let stripped = msg.split_once("[id=").and_then(|(name, rest)| {
+        if name.contains(char::is_whitespace) {
+            return None;
+        }
+        let (_, text) = rest.split_once(']')?;
+        text.strip_prefix(|c: char| c.is_ascii_whitespace())
+    });
+    stripped.unwrap_or(msg)
 }
 
 /// Replace each `[...]` region in `s` with `[…]` (U+2026). Used to
@@ -48,7 +39,7 @@ pub fn strip_component_prefix(msg: &str) -> &str {
 ///
 /// Non-nesting: only the first `]` after each `[` closes the region.
 /// If any `[` in the input has no matching `]` in the remainder, the
-/// full original string is returned unchanged — a conservative choice
+/// full original string is returned unchanged, a conservative choice
 /// matching the "return verbatim on malformed input" style of
 /// `strip_component_prefix`.
 pub fn normalize_dynamic_brackets(s: &str) -> String {
@@ -68,7 +59,7 @@ pub fn normalize_dynamic_brackets(s: &str) -> String {
                     i = i + 1 + rel + 1;
                 }
                 None => {
-                    // Unclosed bracket — bail out, return the original
+                    // Unclosed bracket: bail out, return the original
                     // input verbatim.
                     return s.to_string();
                 }
@@ -83,48 +74,10 @@ pub fn normalize_dynamic_brackets(s: &str) -> String {
     out
 }
 
-/// Return up to `limit` most-recent bulletins from `ring` whose
-/// `source_id` matches `source_id`, in newest-first order.
-///
-/// The ring is monotonically append-only, so the back is newest.
-/// This walks in reverse and filters.
-pub fn recent_for_source_id<'a>(
-    ring: &'a VecDeque<BulletinSnapshot>,
-    source_id: &str,
-    limit: usize,
-) -> Vec<&'a BulletinSnapshot> {
-    if limit == 0 {
-        return Vec::new();
-    }
-    ring.iter()
-        .rev()
-        .filter(|b| b.source_id == source_id)
-        .take(limit)
-        .collect()
-}
-
-/// Return up to `limit` most-recent bulletins from `ring` whose
-/// `group_id` matches `group_id`, in newest-first order. Same
-/// iteration pattern as [`recent_for_source_id`].
-pub fn recent_for_group_id<'a>(
-    ring: &'a VecDeque<BulletinSnapshot>,
-    group_id: &str,
-    limit: usize,
-) -> Vec<&'a BulletinSnapshot> {
-    if limit == 0 {
-        return Vec::new();
-    }
-    ring.iter()
-        .rev()
-        .filter(|b| b.group_id == group_id)
-        .take(limit)
-        .collect()
-}
-
 #[derive(Debug)]
 pub struct BulletinsState {
     /// Rendered view of the cluster-owned `BulletinRing`. Mirrored by
-    /// `redraw_bulletins` on every `ClusterChanged(Bulletins)` event —
+    /// `redraw_bulletins` on every bulletins update,
     /// the canonical ring lives at `AppState.cluster.snapshot.bulletins`.
     /// The copy lets render helpers and Browser's detail sub-panels
     /// keep a `&VecDeque<BulletinSnapshot>` handle (via `&state.bulletins.ring`)
@@ -203,7 +156,7 @@ impl ComponentType {
 /// How rows are folded in the Bulletins list.
 ///
 /// Cycle order is `SourceAndMessage` → `Source` → `Off` → wrap.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GroupMode {
     /// Dedup by `(source_id, strip_component_prefix(message))`. Default.
     /// This is the noise-killer: one row per unique error message from
@@ -239,7 +192,7 @@ impl GroupMode {
 /// [`BulletinsState::grouped_view`] when `group_mode` is not `Off`,
 /// or (implicitly, as a vec of `count = 1` singletons) when flat.
 ///
-/// Ring indices are stable for the lifetime of the ring buffer — the
+/// Ring indices are stable for the lifetime of the ring buffer. The
 /// render layer dereferences them via `state.ring[latest_ring_idx]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GroupedRow {
@@ -257,7 +210,7 @@ pub struct GroupedRow {
 
 /// Raw counts by severity for the current ring. Used to render the
 /// count-carrying chips (`[E 87]`). Ignores component-type, text, and
-/// mute filters by design — the chip tells the user how many rows of
+/// mute filters by design. The chip tells the user how many rows of
 /// that severity *exist*, not how many are currently visible.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SeverityCounts {
@@ -278,32 +231,25 @@ pub struct GroupDetails {
     pub source_id: String,
     pub source_type: String,
     pub group_id: String,
-    /// Most-recent stripped message (`strip_component_prefix(raw_message)`).
-    pub stripped_message: String,
     /// Most-recent raw message, prefix included. The detail pane
     /// shows this verbatim so the user can inspect what NiFi emitted.
     pub raw_message: String,
     pub severity: crate::client::Severity,
 }
 
-/// A group's identity, captured when the user opens the detail modal
-/// so we can re-resolve the same bulletin against a ring that may
-/// have shifted (eviction, new arrivals).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GroupKey {
-    pub source_id: String,
-    /// `strip_component_prefix(message)` + `normalize_dynamic_brackets`.
-    /// Empty string when `mode == Off` or `mode == Source` (dedup key
-    /// doesn't use the message).
-    pub message_stem: String,
-    pub mode: GroupMode,
+/// Identity of a row in the grouped list. It stays the same when the ring
+/// drops old bulletins or gets new ones.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum GroupKey {
+    /// Source id, and the message without its prefix and dynamic parts.
+    SourceAndMessage(String, String),
+    Source(String),
+    /// Bulletin id. With grouping off every bulletin is its own row.
+    Bulletin(i64),
 }
 
 #[derive(Debug, Clone)]
 pub struct DetailModalState {
-    /// Identity of the group at the time of open. Used to re-resolve
-    /// and defensive-close if the ring no longer contains it.
-    pub group_key: GroupKey,
     /// Snapshot of the group's details at open time. If the ring
     /// changes the underlying data, the snapshot keeps the modal
     /// coherent until the user closes it.
@@ -313,7 +259,7 @@ pub struct DetailModalState {
     /// the renderer's clamped max is smaller. `last_viewport_rows`
     /// is written by the renderer each frame; reducers read it to
     /// compute page-size scrolls. Initial value `0` means page
-    /// scrolls behave like line scrolls until the first render —
+    /// scrolls behave like line scrolls until the first render,
     /// harmless because the modal renders before the user can press
     /// a key.
     pub scroll: VerticalScrollState,
@@ -357,42 +303,18 @@ impl BulletinsState {
     /// - `Source`: fold all bulletins from a single `source_id`. Groups
     ///   appear in order of first-seen source.
     pub fn grouped_view(&self) -> Vec<GroupedRow> {
-        let filtered = self.filtered_indices();
-        if self.group_mode == GroupMode::Off {
-            return filtered
-                .iter()
-                .map(|&ring_idx| GroupedRow {
-                    first_ring_idx: ring_idx,
-                    latest_ring_idx: ring_idx,
-                    count: 1,
-                })
-                .collect();
-        }
-        // For both dedup modes we walk filtered rows in order and keep a
-        // map from key → position-in-`out` so duplicates fold into the
-        // existing row while preserving first-seen order.
         let mut out: Vec<GroupedRow> = Vec::new();
-        let mut positions: std::collections::HashMap<String, usize> =
+        let mut positions: std::collections::HashMap<GroupKey, usize> =
             std::collections::HashMap::new();
-        for &ring_idx in &filtered {
-            let b = &self.ring[ring_idx];
-            let key = match self.group_mode {
-                GroupMode::SourceAndMessage => {
-                    let stem = strip_component_prefix(&b.message);
-                    let normalized = normalize_dynamic_brackets(stem);
-                    format!("{}\x1f{normalized}", b.source_id)
-                }
-                GroupMode::Source => b.source_id.clone(),
-                GroupMode::Off => unreachable!("handled above"),
-            };
-            match positions.get(&key) {
-                Some(&pos) => {
-                    let group = &mut out[pos];
+        for ring_idx in self.filtered_indices() {
+            match positions.entry(self.group_key(&self.ring[ring_idx])) {
+                std::collections::hash_map::Entry::Occupied(e) => {
+                    let group = &mut out[*e.get()];
                     group.latest_ring_idx = ring_idx;
                     group.count += 1;
                 }
-                None => {
-                    positions.insert(key, out.len());
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(out.len());
                     out.push(GroupedRow {
                         first_ring_idx: ring_idx,
                         latest_ring_idx: ring_idx,
@@ -402,6 +324,18 @@ impl BulletinsState {
             }
         }
         out
+    }
+
+    /// The group `b` belongs to in the current mode.
+    fn group_key(&self, b: &BulletinSnapshot) -> GroupKey {
+        match self.group_mode {
+            GroupMode::SourceAndMessage => GroupKey::SourceAndMessage(
+                b.source_id.clone(),
+                normalize_dynamic_brackets(strip_component_prefix(&b.message)),
+            ),
+            GroupMode::Source => GroupKey::Source(b.source_id.clone()),
+            GroupMode::Off => GroupKey::Bulletin(b.id),
+        }
     }
 
     pub fn selected_ring_index(&self) -> Option<usize> {
@@ -451,7 +385,7 @@ impl BulletinsState {
     // ---- filter mutations ----
     //
     // Every mutator that changes filter visibility accepts or captures a
-    // `prev_ring_index` — the ring index the user's selection pointed at
+    // `prev_ring_index`, the ring index the user's selection pointed at
     // BEFORE the mutation. Callers that construct intents from key events
     // must capture this value (via `self.selected_ring_index()`) *before*
     // they invoke the mutator, not after. `reconcile_selection` uses it
@@ -601,40 +535,22 @@ impl BulletinsState {
         }
     }
 
-    /// Called whenever filters or grouping change. Snap `selected` to
-    /// the group that contains `prev_ring_idx`, or the nearest surviving
-    /// group if that bulletin has been filtered out. Callers capture the
-    /// ring index *before* mutating filters/grouping and pass it in.
+    /// Called whenever filters or grouping change. Select the row that
+    /// holds the bulletin at `prev_ring_index`. When that bulletin is now
+    /// filtered out, take the nearest older visible one, then the nearest
+    /// newer one. Callers read the ring index *before* the change.
     pub fn reconcile_selection(&mut self, prev_ring_index: Option<usize>) {
-        let groups = self.grouped_view();
-        if groups.is_empty() {
-            self.selected = 0;
-            return;
-        }
-        if let Some(prev) = prev_ring_index {
-            // Exact: any group whose run contains `prev`.
-            if let Some(pos) = groups
-                .iter()
-                .position(|g| g.first_ring_idx <= prev && prev <= g.latest_ring_idx)
-            {
-                self.selected = pos;
-                return;
-            }
-            // Nearest older: last group entirely before `prev`.
-            if let Some(pos) = groups.iter().rposition(|g| g.latest_ring_idx < prev) {
-                self.selected = pos;
-                return;
-            }
-            // Nearest newer: first group entirely after `prev`.
-            if let Some(pos) = groups.iter().position(|g| g.first_ring_idx > prev) {
-                self.selected = pos;
-                return;
-            }
-        }
-        self.selected = if self.auto_scroll {
-            groups.len() - 1
-        } else {
-            0
+        let visible = self.filtered_indices();
+        let row = prev_ring_index.and_then(|prev| {
+            let newer = visible.partition_point(|&i| i <= prev);
+            let nearest = newer.checked_sub(1).unwrap_or(newer);
+            let key = self.group_key(&self.ring[*visible.get(nearest)?]);
+            self.position_for_group_key(&key)
+        });
+        self.selected = match row {
+            Some(row) => row,
+            None if self.auto_scroll => self.grouped_view().len().saturating_sub(1),
+            None => 0,
         };
     }
 
@@ -698,7 +614,6 @@ impl BulletinsState {
         let group = self.grouped_view().into_iter().nth(self.selected)?;
         let first = &self.ring[group.first_ring_idx];
         let latest = &self.ring[group.latest_ring_idx];
-        let stripped = strip_component_prefix(&latest.message).to_string();
         Some(GroupDetails {
             count: group.count,
             first_seen_iso: first.timestamp_iso.clone(),
@@ -707,7 +622,6 @@ impl BulletinsState {
             source_id: latest.source_id.clone(),
             source_type: latest.source_type.clone(),
             group_id: latest.group_id.clone(),
-            stripped_message: stripped,
             raw_message: latest.message.clone(),
             severity: crate::client::Severity::parse(&latest.level),
         })
@@ -717,7 +631,7 @@ impl BulletinsState {
     /// looking up the most recent matching bulletin in the ring. IDs
     /// with no matching bulletin (the source has scrolled out of the
     /// ring) fall back to the truncated id. Output order is the most
-    /// recently muted first when possible — but `mutes: HashSet`
+    /// recently muted first when possible, but `mutes: HashSet`
     /// doesn't preserve insertion order, so the order is whatever the
     /// hash returns. Used for the filter-row chip; callers truncate.
     pub fn muted_source_labels(&self) -> Vec<String> {
@@ -735,53 +649,24 @@ impl BulletinsState {
                 .map(|b| b.source_name.clone());
             out.push(match name {
                 Some(n) if !n.is_empty() => n,
-                _ => {
-                    let mut short = id.clone();
-                    short.truncate(8);
-                    short
-                }
+                _ => id.chars().take(8).collect(),
             });
         }
         out.sort_unstable();
         out
     }
 
-    /// Build a `GroupKey` for the currently selected group, or `None`
-    /// when the list is empty.
+    /// Key of the selected row, or `None` when the list is empty.
     pub fn selected_group_key(&self) -> Option<GroupKey> {
-        let group = self.grouped_view().into_iter().nth(self.selected)?;
-        let latest = &self.ring[group.latest_ring_idx];
-        let message_stem = match self.group_mode {
-            GroupMode::SourceAndMessage => {
-                normalize_dynamic_brackets(strip_component_prefix(&latest.message))
-            }
-            GroupMode::Source | GroupMode::Off => String::new(),
-        };
-        Some(GroupKey {
-            source_id: latest.source_id.clone(),
-            message_stem,
-            mode: self.group_mode,
-        })
+        let idx = self.selected_ring_index()?;
+        Some(self.group_key(&self.ring[idx]))
     }
 
-    /// Position of the group matching `key` in the current
-    /// `grouped_view()`, or `None` when no group with that key is
-    /// visible. Used by `redraw_bulletins` to preserve the user's
-    /// selection across ring evictions while paused.
+    /// Row of the group with this key, or `None` when it is not visible.
     pub fn position_for_group_key(&self, key: &GroupKey) -> Option<usize> {
-        if key.mode != self.group_mode {
-            return None;
-        }
-        self.grouped_view().into_iter().position(|g| {
-            let latest = &self.ring[g.latest_ring_idx];
-            let stem = match self.group_mode {
-                GroupMode::SourceAndMessage => {
-                    normalize_dynamic_brackets(strip_component_prefix(&latest.message))
-                }
-                GroupMode::Source | GroupMode::Off => String::new(),
-            };
-            latest.source_id == key.source_id && stem == key.message_stem
-        })
+        self.grouped_view()
+            .iter()
+            .position(|g| self.group_key(&self.ring[g.latest_ring_idx]) == *key)
     }
 
     /// Open the detail modal for the currently selected group.
@@ -790,11 +675,7 @@ impl BulletinsState {
         let Some(details) = self.group_details() else {
             return false;
         };
-        let Some(group_key) = self.selected_group_key() else {
-            return false;
-        };
         self.detail_modal = Some(DetailModalState {
-            group_key,
             details,
             scroll: VerticalScrollState::default(),
             search: None,
@@ -815,7 +696,7 @@ impl BulletinsState {
             return;
         };
         // `usize::MAX` as content_rows effectively disables upward
-        // clamping — the renderer performs the real wrap-aware clamp.
+        // clamping. The renderer performs the real wrap-aware clamp.
         modal.scroll.scroll_by(delta, usize::MAX);
     }
 
@@ -866,11 +747,8 @@ impl BulletinsState {
             return;
         };
         modal.search = Some(SearchState {
-            query: String::new(),
             input_active: true,
-            committed: false,
-            matches: Vec::new(),
-            current: None,
+            ..Default::default()
         });
     }
 
@@ -887,12 +765,8 @@ impl BulletinsState {
             return;
         }
         search.query.push(ch);
-        search.matches = compute_matches(&modal.details.raw_message, &search.query);
-        search.current = if search.matches.is_empty() {
-            None
-        } else {
-            Some(0)
-        };
+        let matches = compute_matches(&modal.details.raw_message, &search.query);
+        search.set_matches(matches);
     }
 
     /// Remove the last character from the live search query and recompute matches.
@@ -908,12 +782,8 @@ impl BulletinsState {
             return;
         }
         search.query.pop();
-        search.matches = compute_matches(&modal.details.raw_message, &search.query);
-        search.current = if search.matches.is_empty() {
-            None
-        } else {
-            Some(0)
-        };
+        let matches = compute_matches(&modal.details.raw_message, &search.query);
+        search.set_matches(matches);
     }
 
     /// Commit the current query. If the query is empty, closes search
@@ -950,11 +820,7 @@ impl BulletinsState {
         let Some(search) = modal.search.as_mut() else {
             return;
         };
-        if !search.committed || search.matches.is_empty() {
-            return;
-        }
-        let cur = search.current.unwrap_or(0);
-        search.current = Some((cur + 1) % search.matches.len());
+        search.select_next();
     }
 
     /// Move to the previous match, wrapping around. No-op unless search
@@ -966,24 +832,16 @@ impl BulletinsState {
         let Some(search) = modal.search.as_mut() else {
             return;
         };
-        if !search.committed || search.matches.is_empty() {
-            return;
-        }
-        let cur = search.current.unwrap_or(0);
-        search.current = Some(if cur == 0 {
-            search.matches.len() - 1
-        } else {
-            cur - 1
-        });
+        search.select_prev();
     }
 }
 
 /// Mirror the cluster-owned `BulletinRing` into `BulletinsState`,
 /// advancing the new-since-pause badge and keeping the selection
-/// anchored on the same logical row. Called from the `ClusterChanged(Bulletins)`
-/// arm in `src/app/mod.rs` after `ClusterStore` merges a fresh batch.
+/// anchored on the same logical row. Called from the main loop
+/// after `ClusterStore` merges a fresh batch.
 ///
-/// Semantics (preserved from the pre-Task-7 `apply_payload`):
+/// Semantics:
 /// - The canonical ring is `state.cluster.snapshot.bulletins.buf`;
 ///   `state.bulletins.ring` is a one-way mirror.
 /// - `new_since_pause` counts only bulletins added since the last
@@ -997,7 +855,7 @@ pub fn redraw_bulletins(state: &mut AppState) {
     let cluster_ring = &state.cluster.snapshot.bulletins;
     let before_ids: HashSet<i64> = state.bulletins.ring.iter().map(|b| b.id).collect();
 
-    // Recompute the mirror from scratch — cluster-ring is the source
+    // Recompute the mirror from scratch, cluster-ring is the source
     // of truth. Copy-then-mutate is cheap: at the default ring_size of
     // 5000, one `BulletinSnapshot` clone is a few hundred bytes.
     let mut new_ring: VecDeque<BulletinSnapshot> = VecDeque::with_capacity(cluster_ring.buf.len());
@@ -1016,7 +874,7 @@ pub fn redraw_bulletins(state: &mut AppState) {
     }
 
     // Capture the user's selected group BEFORE the mirror swap so we
-    // can restore it after — paused mode must keep the cursor on the
+    // can restore it after, paused mode must keep the cursor on the
     // same logical group across ring eviction. Without this, an old
     // bulletin dropping off the front shifts every subsequent group's
     // position, silently moving the cursor onto a different group.
@@ -1046,11 +904,9 @@ pub fn redraw_bulletins(state: &mut AppState) {
     } else {
         state.bulletins.new_since_pause =
             state.bulletins.new_since_pause.saturating_add(new_matching);
-        if let Some(key) = prior_group_key
-            && let Some(pos) = state.bulletins.position_for_group_key(&key)
-        {
-            state.bulletins.selected = pos;
-        }
+        let row = prior_group_key.and_then(|key| state.bulletins.position_for_group_key(&key));
+        let last = state.bulletins.grouped_view().len().saturating_sub(1);
+        state.bulletins.selected = row.unwrap_or(state.bulletins.selected).min(last);
     }
 }
 

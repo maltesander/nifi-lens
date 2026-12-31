@@ -21,8 +21,8 @@ cleanup() {
 trap cleanup EXIT
 
 # (Re)generate certs when they're missing OR when the cached server cert's
-# SAN no longer covers the current fixture node hostnames — e.g. after a
-# ceiling bump renamed nifi-2-9-0-node2 → nifi-2-10-0-node2. The healthcheck
+# SAN no longer covers the current fixture node hostnames, e.g. after a
+# ceiling bump renamed nifi-2-10-0-node2 → nifi-2-13-0-node2. The healthcheck
 # uses `curl -k` so a stale SAN passes there, but inter-node cluster TLS
 # (port 11443) validates hostnames and a second node silently fails to join.
 need_certs=0
@@ -42,7 +42,7 @@ if [[ "$need_certs" -eq 1 ]]; then
     "$ROOT/scripts/generate-certs.sh"
 fi
 
-# Ensure the committed config file has 0600 perms — git does not track
+# Ensure the committed config file has 0600 perms: git does not track
 # non-executable unix mode bits, so a fresh clone starts at 0644 which the
 # nifi-lens config loader rejects.
 chmod 0600 "$CONFIG"
@@ -54,19 +54,20 @@ echo "--- Booting NiFi containers..."
 docker compose -f "$COMPOSE_FILE" up -d
 
 # Wait for each service's healthcheck. Services boot in parallel but we
-# poll sequentially — the total wall-clock is ~max(boot_time per service),
+# poll sequentially. The total wall-clock is ~max(boot_time per service),
 # not the sum, because they start together.
 #
 # Timeout is sized for GitHub Actions `ubuntu-latest` (2 vCPU / 7 GB),
-# where two NiFi 2.x instances competing for CPU routinely take 4–6
+# where two NiFi 2.x instances competing for CPU routinely take 4-6
 # minutes each to finish booting. 600s gives headroom on cold runners
 # without exhausting the 30-minute job budget.
 READY_TIMEOUT="${NIFILENS_READY_TIMEOUT:-600}"
+SERVICES="$(docker compose -f "$COMPOSE_FILE" ps --services 2>/dev/null)"
 for version in "${VERSIONS[@]}"; do
     base="nifi-${version//./-}"
     # Clustered versions use <base>-node1 / <base>-node2 service names;
     # standalone versions use just <base>. Probe for -node1 first.
-    if docker compose -f "$COMPOSE_FILE" ps --services 2>/dev/null | grep -q "^${base}-node1$"; then
+    if grep -q "^${base}-node1$" <<<"$SERVICES"; then
         service="${base}-node1"
     else
         service="$base"

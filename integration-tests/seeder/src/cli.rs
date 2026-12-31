@@ -28,7 +28,7 @@ pub struct Args {
     /// (e.g. `5m`) for live demo capture so the "before" state is
     /// observable.
     #[arg(long, value_name = "DURATION", default_value = "0s",
-          value_parser = humantime::parse_duration)]
+          value_parser = nifi_lens::duration::parse)]
     pub break_after: std::time::Duration,
 }
 

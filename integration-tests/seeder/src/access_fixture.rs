@@ -7,8 +7,8 @@
 //! at startup from `authorizers.xml`'s `Initial User Identity` properties.
 //! This module never creates them.
 
-use nifi_rust_client::dynamic::DynamicClient;
-use nifi_rust_client::dynamic::types;
+use nifi_rust_client::NifiClient;
+use nifi_rust_client::types;
 
 use crate::error::{Result, SeederError};
 use crate::marker::FIXTURE_MARKER_NAME;
@@ -19,18 +19,18 @@ const VERSIONED_CLEAN_PG_NAME: &str = "versioned-clean";
 
 /// Grants admin the per-root-PG policies that NiFi's Initial Admin
 /// bootstrap doesn't create in clustered mode (the root PG UUID isn't
-/// known when the FileAccessPolicyProvider initializes — only `/flow`,
+/// known when the FileAccessPolicyProvider initializes, only `/flow`,
 /// `/controller`, `/tenants`, `/policies`, `/restricted-components`,
 /// and `/proxy` exist). Without these, admin's nuke-and-repave fails
 /// with 403 on the very first `GET /process-groups/root/...` call.
 ///
 /// Runs BEFORE `cleanup::nuke_and_repave` and `fixture::seed`.
-pub async fn bootstrap_admin_policies(client: &DynamicClient) -> Result<()> {
+pub async fn bootstrap_admin_policies(client: &NifiClient) -> Result<()> {
     tracing::info!("bootstrapping admin per-PG policies");
 
     let admin_id = lookup_user_id(client, "admin").await?;
-    // Node identity user — needs /site-to-site read so RPGs across the
-    // 2.6.0 ↔ 2.10.0 fixtures can complete the S2S handshake (the orders
+    // Node identity user: needs /site-to-site read so RPGs across the
+    // 2.6.0 ↔ 2.13.0 fixtures can complete the S2S handshake (the orders
     // RPGs target nifi-2-6-0 from both clusters, and inter-node API
     // federation also goes through this path).
     let node_id = lookup_user_id(client, "CN=localhost").await?;
@@ -39,7 +39,7 @@ pub async fn bootstrap_admin_policies(client: &DynamicClient) -> Result<()> {
     // CN=localhost is on every fixture policy because cluster
     // federation walks the proxy chain when authorizing replicated
     // requests (admin → CN=localhost). NiFi requires *each* user in the
-    // chain to have access on the resource — admin alone isn't enough,
+    // chain to have access on the resource: admin alone isn't enough,
     // even though /proxy write covers the impersonation step.
     let admin_and_node: &[&str] = &[&admin_id, &node_id];
     ensure_policy(
@@ -98,14 +98,14 @@ pub async fn bootstrap_admin_policies(client: &DynamicClient) -> Result<()> {
     ensure_policy(client, "read", "/site-to-site", &[&admin_id, &node_id]).await?;
     // /data-transfer/input-ports/{id} write is added per-port from
     // fixture::orders::remote_targets via grant_data_transfer_policy as
-    // each public input port is created — NiFi rejects a wildcard
+    // each public input port is created: NiFi rejects a wildcard
     // /data-transfer/input-ports policy ("An unexpected type of resource").
 
     tracing::info!("admin bootstrap policies complete");
     Ok(())
 }
 
-pub async fn seed(client: &DynamicClient) -> Result<()> {
+pub async fn seed(client: &NifiClient) -> Result<()> {
     tracing::info!("seeding access-control fixture (ops-team + component policies)");
 
     let admin_id = lookup_user_id(client, "admin").await?;
@@ -132,7 +132,7 @@ pub async fn seed(client: &DynamicClient) -> Result<()> {
     // The /data/process-groups inheritance is one-level only. In a
     // 2-node cluster the queue-listing two-stage commit re-checks
     // /data/processors/{id} on each node and our parent-PG policy
-    // doesn't cascade — grant /data on every processor + every
+    // doesn't cascade: grant /data on every processor + every
     // connection under the marker explicitly. Bounded ~50 components.
     grant_component_data_recursively(client, admin_and_node, &marker_id).await?;
 
@@ -143,7 +143,7 @@ pub async fn seed(client: &DynamicClient) -> Result<()> {
     // admin is included in every fixture-side policy so the next
     // nuke-and-repave pass can empty queues + delete child PGs without
     // hitting 403 from ops-team / bob-only policies. Forensic semantics
-    // are unchanged — admin already has cluster-wide access via the
+    // are unchanged: admin already has cluster-wide access via the
     // bootstrap policies.
 
     create_policy(
@@ -224,7 +224,7 @@ pub async fn seed(client: &DynamicClient) -> Result<()> {
     Ok(())
 }
 
-async fn lookup_user_id(client: &DynamicClient, identity: &str) -> Result<String> {
+async fn lookup_user_id(client: &NifiClient, identity: &str) -> Result<String> {
     let entity = client
         .tenants()
         .get_users()
@@ -255,7 +255,7 @@ async fn lookup_user_id(client: &DynamicClient, identity: &str) -> Result<String
 /// otherwise creates the group with `member_user_ids` and returns the
 /// new ID. A pre-existing group is left untouched (members not synced).
 async fn lookup_or_create_group(
-    client: &DynamicClient,
+    client: &NifiClient,
     name: &str,
     member_user_ids: &[&str],
 ) -> Result<String> {
@@ -331,13 +331,13 @@ async fn lookup_or_create_group(
 /// input port is created.
 ///
 /// Required because the `/site-to-site` controller listing filters
-/// public input ports by `Write - /data-transfer/input-ports/{id}` —
+/// public input ports by `Write - /data-transfer/input-ports/{id}`,
 /// without this policy CN=localhost sees zero remote input ports during
 /// the RPG handshake even though it has read on the port itself via
 /// /process-groups/{root} inheritance. NiFi does not support a
 /// wildcard policy on /data-transfer/input-ports, so the policy must
 /// be created per-port.
-pub async fn grant_data_transfer_policy(client: &DynamicClient, port_id: &str) -> Result<()> {
+pub async fn grant_data_transfer_policy(client: &NifiClient, port_id: &str) -> Result<()> {
     let admin_id = lookup_user_id(client, "admin").await?;
     let node_id = lookup_user_id(client, "CN=localhost").await?;
     ensure_policy(
@@ -352,17 +352,17 @@ pub async fn grant_data_transfer_policy(client: &DynamicClient, port_id: &str) -
 /// Same shape as `create_policy` but no-ops if the (action, resource)
 /// already exists *as an explicit policy on `resource`*. NiFi's
 /// `GET /policies/{action}/{resource}` returns the *effective* policy,
-/// which may be an inherited parent's policy — distinguishing requires
+/// which may be an inherited parent's policy: distinguishing requires
 /// comparing `component.resource` to the requested resource.
 async fn ensure_policy(
-    client: &DynamicClient,
+    client: &NifiClient,
     action: &str,
     resource: &str,
     user_ids: &[&str],
 ) -> Result<()> {
     // The policy *resource* path conventionally includes a leading slash
     // (`/process-groups/{id}`), but NiFi's `GET /policies/{action}/{resource}`
-    // URL template inlines the resource directly — so a leading slash
+    // URL template inlines the resource directly, so a leading slash
     // produces `//` and Jetty rejects with "Ambiguous URI empty segment".
     // Strip the leading slash for the URL only; the create body keeps it.
     let resource_for_lookup = resource.trim_start_matches('/');
@@ -390,7 +390,7 @@ async fn ensure_policy(
     create_policy(client, action, resource, &[], user_ids).await
 }
 
-async fn lookup_root_pg_id(client: &DynamicClient) -> Result<String> {
+async fn lookup_root_pg_id(client: &NifiClient) -> Result<String> {
     let entity = client
         .flow()
         .get_flow("root", None)
@@ -408,7 +408,7 @@ async fn lookup_root_pg_id(client: &DynamicClient) -> Result<String> {
 }
 
 async fn create_policy(
-    client: &DynamicClient,
+    client: &NifiClient,
     action: &str,
     resource: &str,
     group_ids: &[&str],
@@ -432,7 +432,7 @@ async fn create_policy(
         .collect();
 
     let mut component = types::AccessPolicyDto::default();
-    component.action = Some(action.to_string());
+    component.action = Some(action.into());
     component.resource = Some(resource.to_string());
     component.user_groups = Some(groups);
     component.users = Some(users);
@@ -458,9 +458,9 @@ async fn create_policy(
 
 /// Walk every PG under `pg_id` (depth-first) and ensure admin has
 /// /data/process-groups/{id} R+W on each. The orders-pipeline and
-/// versioned-clean PGs are skipped — `seed` adds those itself with
+/// versioned-clean PGs are skipped: `seed` adds those itself with
 /// the appropriate fixture identities (admin + ops-team / admin + bob).
-async fn grant_data_recursively(client: &DynamicClient, users: &[&str], pg_id: &str) -> Result<()> {
+async fn grant_data_recursively(client: &NifiClient, users: &[&str], pg_id: &str) -> Result<()> {
     let listing = client
         .processgroups()
         .get_process_groups(pg_id)
@@ -513,7 +513,7 @@ async fn grant_data_recursively(client: &DynamicClient, users: &[&str], pg_id: &
 /// so even with /data/process-groups/{X} R+W, processors INSIDE a
 /// child PG of X aren't covered.
 async fn grant_component_data_recursively(
-    client: &DynamicClient,
+    client: &NifiClient,
     users: &[&str],
     pg_id: &str,
 ) -> Result<()> {
@@ -578,7 +578,7 @@ async fn grant_component_data_recursively(
 }
 
 async fn lookup_child_pg_id_by_name(
-    client: &DynamicClient,
+    client: &NifiClient,
     parent_pg_id: &str,
     name: &str,
 ) -> Result<String> {

@@ -23,63 +23,33 @@ impl ViewKeyHandler for TracerHandler {
         };
 
         match tv {
-            TracerVerb::Common(CommonVerb::Refresh) => match &state.tracer.mode {
-                TracerMode::Lineage(view) => {
+            TracerVerb::Common(CommonVerb::Refresh) => {
+                if let TracerMode::Lineage(view) = &state.tracer.mode {
                     let uuid = view.uuid.clone();
                     return Some(UpdateResult {
-                        redraw: true,
                         intent: Some(PendingIntent::Dispatch(
                             crate::intent::Intent::RefreshLineage { uuid },
                         )),
-                        tracer_followup: None,
-                        sparkline_followup: None,
-                        queue_listing_followup: None,
-                        tracer_diff_followup: None,
+                        ..UpdateResult::redraw()
                     });
                 }
-                TracerMode::LatestEvents(view) => {
-                    let component_id = view.component_id.clone();
-                    return Some(UpdateResult {
-                        redraw: true,
-                        intent: Some(PendingIntent::Dispatch(
-                            crate::intent::Intent::RefreshLatestEvents { component_id },
-                        )),
-                        tracer_followup: None,
-                        sparkline_followup: None,
-                        queue_listing_followup: None,
-                        tracer_diff_followup: None,
-                    });
-                }
-                _ => {}
-            },
+            }
             TracerVerb::Common(CommonVerb::Copy) => {
                 use crate::view::tracer::state::LineageFocus;
-                match &state.tracer.mode {
-                    TracerMode::Lineage(view) => {
-                        // When focused on attributes, copy focused attribute value;
-                        // otherwise copy the selected event's flowfile UUID.
-                        let text = if let LineageFocus::Attributes { .. } = view.focus {
-                            crate::view::tracer::state::lineage_focused_attribute_value(
-                                &state.tracer,
-                            )
-                        } else {
-                            view.snapshot
-                                .events
-                                .get(view.selected_event)
-                                .map(|ev| ev.flow_file_uuid.clone())
-                        };
-                        if let Some(text) = text {
-                            super::clipboard_copy(state, &text);
-                        }
+                if let TracerMode::Lineage(view) = &state.tracer.mode {
+                    // The focused attribute value, or else the flowfile UUID
+                    // of the selected event.
+                    let text = if let LineageFocus::Attributes { .. } = view.focus {
+                        crate::view::tracer::state::lineage_focused_attribute_value(&state.tracer)
+                    } else {
+                        view.snapshot
+                            .events
+                            .get(view.selected_event)
+                            .map(|ev| ev.flow_file_uuid.clone())
+                    };
+                    if let Some(text) = text {
+                        super::clipboard_copy(state, &text);
                     }
-                    TracerMode::LatestEvents(_) => {
-                        if let Some(uuid) =
-                            crate::view::tracer::state::latest_events_selected_uuid(&state.tracer)
-                        {
-                            super::clipboard_copy(state, &uuid);
-                        }
-                    }
-                    _ => {}
                 }
             }
             TracerVerb::Save => {
@@ -101,7 +71,6 @@ impl ViewKeyHandler for TracerHandler {
                     return Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -119,7 +88,6 @@ impl ViewKeyHandler for TracerHandler {
                     return Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -132,11 +100,11 @@ impl ViewKeyHandler for TracerHandler {
                     ContentModalTab, EventDetail, open_content_modal,
                 };
                 // Extract the data we need before taking a mutable borrow on
-                // `state.tracer` — the immutable borrow on `view` ends here.
+                // `state.tracer`: the immutable borrow on `view` ends here.
                 let extracted = if let TracerMode::Lineage(ref view) = state.tracer.mode
                     && let EventDetail::Loaded { ref event, .. } = view.event_detail
                 {
-                    // Always land on Input when it's available — Input is
+                    // Always land on Input when it's available. Input is
                     // the "before" side and is what a user expects to see
                     // first when drilling into a content-modifying event.
                     // Fall back to Output only when Input isn't available
@@ -156,7 +124,6 @@ impl ViewKeyHandler for TracerHandler {
                     return Some(UpdateResult {
                         redraw: true,
                         intent: Some(PendingIntent::SpawnModalChunks(fired)),
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -167,7 +134,7 @@ impl ViewKeyHandler for TracerHandler {
             TracerVerb::Watch => {
                 // Defensive: enabled() gates this verb to focused events
                 // with a non-empty component_id. Belt-and-suspenders mirror
-                // of the BrowserVerb::Watch arm — if the selection has
+                // of the BrowserVerb::Watch arm, if the selection has
                 // changed between hint render and dispatch,
                 // selected_event_component_id() returns None and the arm is
                 // a noop.
@@ -179,7 +146,6 @@ impl ViewKeyHandler for TracerHandler {
                     intent: Some(PendingIntent::Goto(crate::intent::CrossLink::OpenWatch {
                         component_id,
                     })),
-                    tracer_followup: None,
                     sparkline_followup: None,
                     queue_listing_followup: None,
                     tracer_diff_followup: None,
@@ -199,7 +165,6 @@ impl ViewKeyHandler for TracerHandler {
         Some(UpdateResult {
             redraw: true,
             intent: None,
-            tracer_followup: None,
             sparkline_followup: None,
             queue_listing_followup: None,
             tracer_diff_followup: None,
@@ -256,7 +221,7 @@ impl ViewKeyHandler for TracerHandler {
                 }
                 // Left/Right scroll the body sideways (for wide CSV rows,
                 // long JSON property paths, etc.). Unlike vertical scroll
-                // these don't trigger any fetch — purely a render offset.
+                // these don't trigger any fetch, purely a render offset.
                 FocusAction::Left => {
                     ts::content_modal_scroll_horizontal_by(&mut state.tracer, -1);
                     Vec::new()
@@ -278,7 +243,6 @@ impl ViewKeyHandler for TracerHandler {
                 } else {
                     Some(PendingIntent::SpawnModalChunks(fired))
                 },
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -292,7 +256,6 @@ impl ViewKeyHandler for TracerHandler {
                         Some(UpdateResult {
                             redraw: true,
                             intent: Some(PendingIntent::Dispatch(Intent::TraceFlowfile(uuid))),
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -301,7 +264,6 @@ impl ViewKeyHandler for TracerHandler {
                         Some(UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -313,57 +275,6 @@ impl ViewKeyHandler for TracerHandler {
                     Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
-                        sparkline_followup: None,
-                        queue_listing_followup: None,
-                        tracer_diff_followup: None,
-                    })
-                }
-                _ => None,
-            },
-            TracerMode::LatestEvents(_) => match action {
-                FocusAction::Up => {
-                    ts::latest_events_move_up(&mut state.tracer);
-                    Some(UpdateResult {
-                        redraw: true,
-                        intent: None,
-                        tracer_followup: None,
-                        sparkline_followup: None,
-                        queue_listing_followup: None,
-                        tracer_diff_followup: None,
-                    })
-                }
-                FocusAction::Down => {
-                    ts::latest_events_move_down(&mut state.tracer);
-                    Some(UpdateResult {
-                        redraw: true,
-                        intent: None,
-                        tracer_followup: None,
-                        sparkline_followup: None,
-                        queue_listing_followup: None,
-                        tracer_diff_followup: None,
-                    })
-                }
-                FocusAction::Descend => {
-                    if let Some(uuid) = ts::latest_events_selected_uuid(&state.tracer) {
-                        Some(UpdateResult {
-                            redraw: true,
-                            intent: Some(PendingIntent::Dispatch(Intent::TraceFlowfile(uuid))),
-                            tracer_followup: None,
-                            sparkline_followup: None,
-                            queue_listing_followup: None,
-                            tracer_diff_followup: None,
-                        })
-                    } else {
-                        Some(UpdateResult::default())
-                    }
-                }
-                FocusAction::Ascend => {
-                    ts::cancel_lineage(&mut state.tracer);
-                    Some(UpdateResult {
-                        redraw: true,
-                        intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -373,11 +284,10 @@ impl ViewKeyHandler for TracerHandler {
             },
             TracerMode::LineageRunning(_) => match action {
                 FocusAction::Ascend => {
-                    let followup = ts::cancel_lineage(&mut state.tracer);
+                    ts::cancel_lineage(&mut state.tracer);
                     Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: followup,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -396,7 +306,6 @@ impl ViewKeyHandler for TracerHandler {
                             Some(UpdateResult {
                                 redraw: true,
                                 intent,
-                                tracer_followup: None,
                                 sparkline_followup: None,
                                 queue_listing_followup: None,
                                 tracer_diff_followup: None,
@@ -408,7 +317,6 @@ impl ViewKeyHandler for TracerHandler {
                             Some(UpdateResult {
                                 redraw: true,
                                 intent,
-                                tracer_followup: None,
                                 sparkline_followup: None,
                                 queue_listing_followup: None,
                                 tracer_diff_followup: None,
@@ -422,7 +330,6 @@ impl ViewKeyHandler for TracerHandler {
                             Some(UpdateResult {
                                 redraw: true,
                                 intent,
-                                tracer_followup: None,
                                 sparkline_followup: None,
                                 queue_listing_followup: None,
                                 tracer_diff_followup: None,
@@ -436,7 +343,6 @@ impl ViewKeyHandler for TracerHandler {
                             Some(UpdateResult {
                                 redraw: true,
                                 intent,
-                                tracer_followup: None,
                                 sparkline_followup: None,
                                 queue_listing_followup: None,
                                 tracer_diff_followup: None,
@@ -455,7 +361,6 @@ impl ViewKeyHandler for TracerHandler {
                             Some(UpdateResult {
                                 redraw: true,
                                 intent,
-                                tracer_followup: None,
                                 sparkline_followup: None,
                                 queue_listing_followup: None,
                                 tracer_diff_followup: None,
@@ -475,16 +380,17 @@ impl ViewKeyHandler for TracerHandler {
                             Some(UpdateResult {
                                 redraw: true,
                                 intent,
-                                tracer_followup: None,
                                 sparkline_followup: None,
                                 queue_listing_followup: None,
                                 tracer_diff_followup: None,
                             })
                         }
                         FocusAction::Descend => {
-                            if let Some(event_id) = ts::lineage_selected_event_id(&state.tracer) {
+                            if let Some(selected) =
+                                ts::lineage_selected_event(&state.tracer).cloned()
+                            {
                                 // If the detail for the selected event is
-                                // already loaded, skip the re-fetch — just
+                                // already loaded, skip the re-fetch, just
                                 // move focus into the detail pane. Otherwise
                                 // mark loading and dispatch the fetch.
                                 let already_loaded = matches!(
@@ -493,7 +399,7 @@ impl ViewKeyHandler for TracerHandler {
                                         if matches!(
                                             &v.event_detail,
                                             EventDetail::Loaded { event, .. }
-                                                if event.summary.event_id == event_id
+                                                if event.summary.is_same_event(&selected)
                                         )
                                 );
                                 let intent = if already_loaded {
@@ -501,7 +407,8 @@ impl ViewKeyHandler for TracerHandler {
                                 } else {
                                     ts::lineage_mark_detail_loading(&mut state.tracer);
                                     Some(PendingIntent::Dispatch(Intent::LoadEventDetail {
-                                        event_id,
+                                        event_id: selected.event_id,
+                                        cluster_node_id: selected.cluster_node_id,
                                     }))
                                 };
                                 // Move focus into the detail pane, defaulting
@@ -513,7 +420,6 @@ impl ViewKeyHandler for TracerHandler {
                                 Some(UpdateResult {
                                     redraw: true,
                                     intent,
-                                    tracer_followup: None,
                                     sparkline_followup: None,
                                     queue_listing_followup: None,
                                     tracer_diff_followup: None,
@@ -527,7 +433,6 @@ impl ViewKeyHandler for TracerHandler {
                             Some(UpdateResult {
                                 redraw: true,
                                 intent: None,
-                                tracer_followup: None,
                                 sparkline_followup: None,
                                 queue_listing_followup: None,
                                 tracer_diff_followup: None,
@@ -536,14 +441,16 @@ impl ViewKeyHandler for TracerHandler {
                         FocusAction::NextPane => {
                             // Same as Descend: enter the detail pane, defaulting
                             // to the Attributes tab.
-                            if let Some(event_id) = ts::lineage_selected_event_id(&state.tracer) {
+                            if let Some(selected) =
+                                ts::lineage_selected_event(&state.tracer).cloned()
+                            {
                                 let already_loaded = matches!(
                                     &state.tracer.mode,
                                     TracerMode::Lineage(v)
                                         if matches!(
                                             &v.event_detail,
                                             EventDetail::Loaded { event, .. }
-                                                if event.summary.event_id == event_id
+                                                if event.summary.is_same_event(&selected)
                                         )
                                 );
                                 let intent = if already_loaded {
@@ -551,7 +458,8 @@ impl ViewKeyHandler for TracerHandler {
                                 } else {
                                     ts::lineage_mark_detail_loading(&mut state.tracer);
                                     Some(PendingIntent::Dispatch(Intent::LoadEventDetail {
-                                        event_id,
+                                        event_id: selected.event_id,
+                                        cluster_node_id: selected.cluster_node_id,
                                     }))
                                 };
                                 if let TracerMode::Lineage(ref mut v) = state.tracer.mode {
@@ -561,7 +469,6 @@ impl ViewKeyHandler for TracerHandler {
                                 Some(UpdateResult {
                                     redraw: true,
                                     intent,
-                                    tracer_followup: None,
                                     sparkline_followup: None,
                                     queue_listing_followup: None,
                                     tracer_diff_followup: None,
@@ -571,7 +478,7 @@ impl ViewKeyHandler for TracerHandler {
                             }
                         }
                         FocusAction::PrevPane => {
-                            // Timeline is the first pane — PrevPane is a no-op.
+                            // Timeline is the first pane. PrevPane is a no-op.
                             Some(UpdateResult::default())
                         }
                         _ => None,
@@ -590,7 +497,6 @@ impl ViewKeyHandler for TracerHandler {
                                 Some(UpdateResult {
                                     redraw: true,
                                     intent: None,
-                                    tracer_followup: None,
                                     sparkline_followup: None,
                                     queue_listing_followup: None,
                                     tracer_diff_followup: None,
@@ -608,7 +514,6 @@ impl ViewKeyHandler for TracerHandler {
                                 Some(UpdateResult {
                                     redraw: true,
                                     intent: None,
-                                    tracer_followup: None,
                                     sparkline_followup: None,
                                     queue_listing_followup: None,
                                     tracer_diff_followup: None,
@@ -628,7 +533,6 @@ impl ViewKeyHandler for TracerHandler {
                                 Some(UpdateResult {
                                     redraw: true,
                                     intent: None,
-                                    tracer_followup: None,
                                     sparkline_followup: None,
                                     queue_listing_followup: None,
                                     tracer_diff_followup: None,
@@ -648,7 +552,6 @@ impl ViewKeyHandler for TracerHandler {
                                 Some(UpdateResult {
                                     redraw: true,
                                     intent: None,
-                                    tracer_followup: None,
                                     sparkline_followup: None,
                                     queue_listing_followup: None,
                                     tracer_diff_followup: None,
@@ -671,7 +574,6 @@ impl ViewKeyHandler for TracerHandler {
                                 Some(UpdateResult {
                                     redraw: true,
                                     intent: None,
-                                    tracer_followup: None,
                                     sparkline_followup: None,
                                     queue_listing_followup: None,
                                     tracer_diff_followup: None,
@@ -694,7 +596,6 @@ impl ViewKeyHandler for TracerHandler {
                                 Some(UpdateResult {
                                     redraw: true,
                                     intent: None,
-                                    tracer_followup: None,
                                     sparkline_followup: None,
                                     queue_listing_followup: None,
                                     tracer_diff_followup: None,
@@ -707,7 +608,6 @@ impl ViewKeyHandler for TracerHandler {
                                 Some(UpdateResult {
                                     redraw: true,
                                     intent,
-                                    tracer_followup: None,
                                     sparkline_followup: None,
                                     queue_listing_followup: None,
                                     tracer_diff_followup: None,
@@ -720,7 +620,6 @@ impl ViewKeyHandler for TracerHandler {
                                 Some(UpdateResult {
                                     redraw: true,
                                     intent,
-                                    tracer_followup: None,
                                     sparkline_followup: None,
                                     queue_listing_followup: None,
                                     tracer_diff_followup: None,
@@ -732,33 +631,30 @@ impl ViewKeyHandler for TracerHandler {
                                 Some(UpdateResult {
                                     redraw: true,
                                     intent: None,
-                                    tracer_followup: None,
                                     sparkline_followup: None,
                                     queue_listing_followup: None,
                                     tracer_diff_followup: None,
                                 })
                             }
                             FocusAction::NextPane => {
-                                // Cycle tab right — same as Right.
+                                // Cycle tab right, same as Right.
                                 ts::lineage_cycle_detail_tab_right(&mut state.tracer);
                                 let intent =
                                     dispatch_content_fetch_for_active_tab(&mut state.tracer);
                                 Some(UpdateResult {
                                     redraw: true,
                                     intent,
-                                    tracer_followup: None,
                                     sparkline_followup: None,
                                     queue_listing_followup: None,
                                     tracer_diff_followup: None,
                                 })
                             }
                             FocusAction::PrevPane => {
-                                // Exit to Timeline — same as Ascend.
+                                // Exit to Timeline, same as Ascend.
                                 ts::lineage_focus_timeline(&mut state.tracer);
                                 Some(UpdateResult {
                                     redraw: true,
                                     intent: None,
-                                    tracer_followup: None,
                                     sparkline_followup: None,
                                     queue_listing_followup: None,
                                     tracer_diff_followup: None,
@@ -808,47 +704,22 @@ impl ViewKeyHandler for TracerHandler {
         // Entry mode: character keys go into the UUID input. Ctrl modifiers
         // fall through to global handlers.
         match (key.code, key.modifiers) {
-            (KeyCode::Char('v'), KeyModifiers::NONE) => {
-                match state.get_from_clipboard() {
-                    Ok(text) => {
-                        for ch in text.chars() {
-                            ts::handle_entry_char(&mut state.tracer, ch);
-                        }
-                    }
-                    Err(err) => {
-                        state.post_warning(format!("clipboard paste: {err}"));
-                    }
-                }
-                Some(UpdateResult {
-                    redraw: true,
-                    intent: None,
-                    tracer_followup: None,
-                    sparkline_followup: None,
-                    queue_listing_followup: None,
-                    tracer_diff_followup: None,
-                })
+            (KeyCode::Char('v'), KeyModifiers::CONTROL) => {
+                super::paste_into(state, |s, ch| ts::handle_entry_char(&mut s.tracer, ch));
+                Some(UpdateResult::redraw())
             }
-            (KeyCode::Char('x'), KeyModifiers::NONE) => {
+            (KeyCode::Char('x'), KeyModifiers::CONTROL) => {
                 let text = ts::entry_value(&state.tracer).to_owned();
-                if !text.is_empty() {
-                    let _ = state.copy_to_clipboard(text);
+                if super::cut_to_clipboard(state, text) {
+                    ts::handle_entry_clear(&mut state.tracer);
                 }
-                ts::handle_entry_clear(&mut state.tracer);
-                Some(UpdateResult {
-                    redraw: true,
-                    intent: None,
-                    tracer_followup: None,
-                    sparkline_followup: None,
-                    queue_listing_followup: None,
-                    tracer_diff_followup: None,
-                })
+                Some(UpdateResult::redraw())
             }
             (KeyCode::Char(ch), KeyModifiers::NONE) | (KeyCode::Char(ch), KeyModifiers::SHIFT) => {
                 ts::handle_entry_char(&mut state.tracer, ch);
                 Some(UpdateResult {
                     redraw: true,
                     intent: None,
-                    tracer_followup: None,
                     sparkline_followup: None,
                     queue_listing_followup: None,
                     tracer_diff_followup: None,
@@ -859,7 +730,6 @@ impl ViewKeyHandler for TracerHandler {
                 Some(UpdateResult {
                     redraw: true,
                     intent: None,
-                    tracer_followup: None,
                     sparkline_followup: None,
                     queue_listing_followup: None,
                     tracer_diff_followup: None,
@@ -870,7 +740,6 @@ impl ViewKeyHandler for TracerHandler {
                 Some(UpdateResult {
                     redraw: true,
                     intent: None,
-                    tracer_followup: None,
                     sparkline_followup: None,
                     queue_listing_followup: None,
                     tracer_diff_followup: None,
@@ -881,7 +750,6 @@ impl ViewKeyHandler for TracerHandler {
                     Some(UpdateResult {
                         redraw: true,
                         intent: Some(PendingIntent::Dispatch(Intent::TraceFlowfile(uuid))),
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -890,7 +758,6 @@ impl ViewKeyHandler for TracerHandler {
                     Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -914,7 +781,7 @@ impl ViewKeyHandler for TracerHandler {
 /// Returns `None` when:
 /// - Not in Lineage mode.
 /// - Event detail isn't `Loaded` yet (the detail fetch is still in
-///   flight — a later cycle press will kick off the content fetch).
+///   flight, a later cycle press will kick off the content fetch).
 /// - Active tab is `Attributes` (no fetch needed).
 /// - Content pane is already showing or loading the requested side.
 fn dispatch_content_fetch_for_active_tab(
@@ -928,7 +795,7 @@ fn dispatch_content_fetch_for_active_tab(
 
     // Extract what we need without holding a mutable borrow, so we can
     // call `lineage_mark_content_loading` afterwards.
-    let (event_id, want_client_side, want_intent_side) = {
+    let (event_id, cluster_node_id, want_client_side, want_intent_side) = {
         let TracerMode::Lineage(ref view) = state.mode else {
             return None;
         };
@@ -954,13 +821,19 @@ fn dispatch_content_fetch_for_active_tab(
             _ => {}
         }
 
-        (event.summary.event_id, client_side, intent_side)
+        (
+            event.summary.event_id,
+            event.summary.cluster_node_id.clone(),
+            client_side,
+            intent_side,
+        )
     };
 
     lineage_mark_content_loading(state, want_client_side);
 
     Some(PendingIntent::Dispatch(Intent::FetchEventContent {
         event_id,
+        cluster_node_id,
         side: want_intent_side,
     }))
 }
@@ -980,7 +853,7 @@ pub(super) fn build_pending_save(
 ) -> Option<PendingIntent> {
     use crate::view::tracer::state::{ContentModalTab, ContentPane, EventDetail, TracerMode};
 
-    // 1. Content modal is the authoritative source when open — the
+    // 1. Content modal is the authoritative source when open. The
     //    save prompt was almost certainly triggered from it.
     if let Some(modal) = state.tracer.content_modal.as_ref() {
         let side = match modal.active_tab {
@@ -994,6 +867,7 @@ pub(super) fn build_pending_save(
         return Some(PendingIntent::SaveEventContent(PendingSave {
             path,
             event_id: modal.event_id,
+            cluster_node_id: modal.cluster_node_id.clone(),
             side,
         }));
     }
@@ -1010,6 +884,7 @@ pub(super) fn build_pending_save(
         Some(PendingIntent::SaveEventContent(PendingSave {
             path,
             event_id: event.summary.event_id,
+            cluster_node_id: event.summary.cluster_node_id.clone(),
             side: *side,
         }))
     } else {
@@ -1024,12 +899,13 @@ fn lineage_load_detail_intent(
     state: &mut crate::view::tracer::state::TracerState,
 ) -> Option<PendingIntent> {
     use crate::intent::Intent;
-    use crate::view::tracer::state::{lineage_mark_detail_loading, lineage_selected_event_id};
+    use crate::view::tracer::state::{lineage_mark_detail_loading, lineage_selected_event};
 
-    let event_id = lineage_selected_event_id(state)?;
+    let selected = lineage_selected_event(state)?.clone();
     lineage_mark_detail_loading(state);
     Some(PendingIntent::Dispatch(Intent::LoadEventDetail {
-        event_id,
+        event_id: selected.event_id,
+        cluster_node_id: selected.cluster_node_id,
     }))
 }
 
@@ -1050,7 +926,6 @@ fn handle_content_modal_search_input(state: &mut AppState, key: KeyEvent) -> Opt
                 return Some(UpdateResult {
                     redraw: true,
                     intent: Some(PendingIntent::SpawnModalChunks(fired)),
-                    tracer_followup: None,
                     sparkline_followup: None,
                     queue_listing_followup: None,
                     tracer_diff_followup: None,
@@ -1058,13 +933,14 @@ fn handle_content_modal_search_input(state: &mut AppState, key: KeyEvent) -> Opt
             }
         }
         KeyCode::Backspace => ts::content_modal_search_pop(&mut state.tracer),
-        KeyCode::Char(ch) => ts::content_modal_search_push(&mut state.tracer, ch),
-        _ => return Some(UpdateResult::default()),
+        KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            ts::content_modal_search_push(&mut state.tracer, ch);
+        }
+        _ => return None,
     }
     Some(UpdateResult {
         redraw: true,
         intent: None,
-        tracer_followup: None,
         sparkline_followup: None,
         queue_listing_followup: None,
         tracer_diff_followup: None,
@@ -1104,7 +980,6 @@ fn handle_content_modal_verb(
             UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1118,7 +993,6 @@ fn handle_content_modal_verb(
             UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1157,7 +1031,6 @@ fn handle_content_modal_verb(
                 } else {
                     Some(PendingIntent::SpawnModalChunks(fired))
                 },
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1196,7 +1069,6 @@ fn handle_content_modal_verb(
                 } else {
                     Some(PendingIntent::SpawnModalChunks(fired))
                 },
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1213,7 +1085,6 @@ fn handle_content_modal_verb(
                 } else {
                     Some(PendingIntent::SpawnModalChunks(fired))
                 },
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1230,7 +1101,6 @@ fn handle_content_modal_verb(
                 } else {
                     Some(PendingIntent::SpawnModalChunks(fired))
                 },
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1257,7 +1127,6 @@ fn handle_content_modal_verb(
                 } else {
                     Some(PendingIntent::SpawnModalChunks(fired))
                 },
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1269,7 +1138,6 @@ fn handle_content_modal_verb(
             UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1281,7 +1149,6 @@ fn handle_content_modal_verb(
             UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1299,7 +1166,6 @@ fn handle_content_modal_verb(
             UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1308,11 +1174,8 @@ fn handle_content_modal_verb(
         ContentModalVerb::Common(CommonVerb::SearchNext) => {
             if let Some(modal) = state.tracer.content_modal.as_mut()
                 && let Some(s) = modal.search.as_mut()
-                && s.committed
-                && !s.matches.is_empty()
             {
-                let i = s.current.unwrap_or(0);
-                s.current = Some((i + 1) % s.matches.len());
+                s.select_next();
             }
             let cfg = state.tracer_config.ceiling.clone();
             let fired = ts::content_modal_scroll_to_match(&mut state.tracer, &cfg);
@@ -1323,7 +1186,6 @@ fn handle_content_modal_verb(
                 } else {
                     Some(PendingIntent::SpawnModalChunks(fired))
                 },
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1332,12 +1194,8 @@ fn handle_content_modal_verb(
         ContentModalVerb::Common(CommonVerb::SearchPrev) => {
             if let Some(modal) = state.tracer.content_modal.as_mut()
                 && let Some(s) = modal.search.as_mut()
-                && s.committed
-                && !s.matches.is_empty()
             {
-                let i = s.current.unwrap_or(0);
-                let n = s.matches.len();
-                s.current = Some((i + n - 1) % n);
+                s.select_prev();
             }
             let cfg = state.tracer_config.ceiling.clone();
             let fired = ts::content_modal_scroll_to_match(&mut state.tracer, &cfg);
@@ -1348,7 +1206,6 @@ fn handle_content_modal_verb(
                 } else {
                     Some(PendingIntent::SpawnModalChunks(fired))
                 },
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1357,7 +1214,7 @@ fn handle_content_modal_verb(
         ContentModalVerb::Save => {
             // Open the save modal for the active side (or last_nondiff_tab when on
             // the Diff tab). Uses the same Modal::SaveEventContent path as
-            // TracerVerb::Save — event_id and side are derived from the modal header.
+            // TracerVerb::Save: event_id and side are derived from the modal header.
             let save_state = state.tracer.content_modal.as_ref().map(|modal| {
                 let side = match modal.active_tab {
                     ContentModalTab::Diff => match modal.last_nondiff_tab {
@@ -1374,7 +1231,6 @@ fn handle_content_modal_verb(
                 UpdateResult {
                     redraw: true,
                     intent: None,
-                    tracer_followup: None,
                     sparkline_followup: None,
                     queue_listing_followup: None,
                     tracer_diff_followup: None,
@@ -1383,7 +1239,7 @@ fn handle_content_modal_verb(
                 UpdateResult::default()
             }
         }
-        // Refresh is not bound inside the content modal — keep the match
+        // Refresh is not bound inside the content modal. Keep the match
         // exhaustive over the lifted Common chord set.
         ContentModalVerb::Common(CommonVerb::Refresh) => UpdateResult::default(),
     }

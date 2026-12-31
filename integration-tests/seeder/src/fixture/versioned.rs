@@ -1,8 +1,8 @@
 //! Versioned-flow fixture pipelines.
 //!
 //! Creates two PGs and commits them to the NiFi Registry:
-//!  - `versioned-clean` — committed and untouched → `UP_TO_DATE`.
-//!  - `versioned-modified` — committed, then a richer set of mutations
+//!  - `versioned-clean`: committed and untouched → `UP_TO_DATE`.
+//!  - `versioned-modified`: committed, then a richer set of mutations
 //!    applied after the fact → `LOCALLY_MODIFIED`. The mutations are
 //!    chosen to surface multiple diff entry types in the
 //!    version-control modal: PROPERTY_CHANGED on two different
@@ -11,13 +11,13 @@
 //!    connection.
 //!
 //! Each PG has a tiny GenerateFlowFile → LogAttribute pipeline at
-//! commit time. The topology is intentionally minimal — we only need
+//! commit time. The topology is intentionally minimal: we only need
 //! *something* in version control. The Tracer modal exercises the
 //! diff, not the data.
 
 use std::collections::HashMap;
 
-use nifi_rust_client::dynamic::{DynamicClient, types};
+use nifi_rust_client::{NifiClient, types};
 
 use crate::entities::{make_pg, make_processor, props};
 use crate::error::{Result, SeederError};
@@ -35,7 +35,6 @@ pub struct VersionedPgIds {
     /// the struct so future additions (e.g. mutating LogAttribute
     /// directly by id) don't have to re-resolve it by name.
     #[allow(dead_code)]
-    pub log_id: String,
     pub conn_gen_to_log_id: String,
 }
 
@@ -45,7 +44,7 @@ pub struct VersionedPgIds {
 /// diff covering PROPERTY_CHANGED, COMPONENT_ADDED, and
 /// COMPONENT_REMOVED entries.
 pub async fn seed(
-    client: &DynamicClient,
+    client: &NifiClient,
     parent_pg_id: &str,
     registry_ids: &RegistryIds,
     detected_version: &semver::Version,
@@ -157,7 +156,7 @@ pub async fn seed(
 /// pipeline. Returns the new PG's id along with the processor and
 /// connection ids needed for downstream post-commit mutations.
 async fn create_versioned_pg_with_pipeline(
-    client: &DynamicClient,
+    client: &NifiClient,
     parent_pg_id: &str,
     pg_name: &str,
     component_prefix: &str,
@@ -231,26 +230,25 @@ async fn create_versioned_pg_with_pipeline(
     Ok(VersionedPgIds {
         pg_id,
         gen_id,
-        log_id,
         conn_gen_to_log_id,
     })
 }
 
 /// Commit a PG to the NiFi Registry under `flow_name`.
 ///
-/// The PG's revision is fetched fresh before commit — creating
+/// The PG's revision is fetched fresh before commit: creating
 /// processors and connections inside the PG bumps its revision past 0,
 /// and NiFi 2.6.0 strictly enforces revision match (returns 400 "not
 /// the most up-to-date revision" otherwise). 2.10.0 is more lenient,
 /// but we always send the truthful value.
 async fn commit_to_registry(
-    client: &DynamicClient,
+    client: &NifiClient,
     pg_id: &str,
     registry_ids: &RegistryIds,
     flow_name: &str,
     comments: &str,
 ) -> Result<()> {
-    // Fetch the PG's current revision — creating processors/connections
+    // Fetch the PG's current revision: creating processors/connections
     // inside the PG has bumped it past 0.
     let pg_entity = client
         .processgroups()
@@ -268,7 +266,7 @@ async fn commit_to_registry(
         })?;
 
     let mut versioned_flow = types::VersionedFlowDto::default();
-    versioned_flow.action = Some("COMMIT".to_string());
+    versioned_flow.action = Some("COMMIT".into());
     versioned_flow.registry_id = Some(registry_ids.client_id.clone());
     versioned_flow.bucket_id = Some(registry_ids.bucket_id.clone());
     versioned_flow.flow_name = Some(flow_name.to_string());
@@ -294,7 +292,7 @@ async fn commit_to_registry(
 /// Find the named processor inside `pg_id`, then PUT a single-property
 /// update so the parent PG diverges from its committed flow.
 async fn mutate_processor_property(
-    client: &DynamicClient,
+    client: &NifiClient,
     pg_id: &str,
     processor_name: &str,
     property_key: &str,
@@ -370,7 +368,7 @@ async fn mutate_processor_property(
 
 /// Fetch a connection's current revision and delete it. Used to surface
 /// a COMPONENT_REMOVED entry in the version-control diff.
-async fn delete_connection_by_id(client: &DynamicClient, conn_id: &str) -> Result<()> {
+async fn delete_connection_by_id(client: &NifiClient, conn_id: &str) -> Result<()> {
     let entity = client
         .connections()
         .get_connection(conn_id)

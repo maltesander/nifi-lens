@@ -1,15 +1,15 @@
 //! Live integration coverage for Remote Process Groups against the
-//! `nifilens-fixture-v8` cluster on both NiFi 2.6.0 (floor) and 2.10.0
+//! `nifilens-fixture-v8` cluster on both NiFi 2.6.0 (floor) and 2.13.0
 //! (ceiling).
 //!
-//! These tests exercise the data path — `browser_remote_process_group_detail`
-//! and `status_history(ComponentKind::RemoteProcessGroup, ...)` — not the
+//! These tests exercise the data path: `browser_remote_process_group_detail`
+//! and `status_history(ComponentKind::RemoteProcessGroup, ...)`, not the
 //! UI surface (which is covered by snapshot/wiremock tests at the unit
 //! level). The fixture must contain the seeder's orders-pipeline with
 //! two regional sinks owning RPGs (see
 //! `integration-tests/seeder/src/fixture/orders/`):
-//!   - `orders-pipeline/sink-eu/rpg-eu` — TRANSMITTING.
-//!   - `orders-pipeline/sink-apac/rpg-apac` — left in default STOPPED state
+//!   - `orders-pipeline/sink-eu/rpg-eu`: TRANSMITTING.
+//!   - `orders-pipeline/sink-apac/rpg-apac`: left in default STOPPED state
 //!     (`transmissionStatus = "NotTransmitting"`).
 //!
 //! Lookup is scoped by parent PG (`sink-eu` / `sink-apac`), NOT by the
@@ -20,13 +20,13 @@
 //! the API. Scoping by parent PG also disambiguates from any other
 //! RPGs that may coexist in the cluster during fixture migration.
 //!
-//! Gated on `#[ignore]` — run via `./integration-tests/run.sh` or
+//! Gated on `#[ignore]`: run via `./integration-tests/run.sh` or
 //! `cargo test --test integration_remote_process_groups -- --ignored`
 //! after bringing up the Docker fixture.
 
 use nifi_lens::client::history::{ComponentKind, status_history};
 use nifi_lens::client::{NifiClient, NodeKind, NodeStatusSummary};
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 
 #[path = "common/mod.rs"]
 mod common;
@@ -42,7 +42,6 @@ fn it_context(version: &str) -> ResolvedContext {
         name: context_for(version),
         url: format!("https://localhost:{}", port_for(version)),
         auth: ResolvedAuth::Password { username, password },
-        version_strategy: VersionStrategy::Closest,
         insecure_tls: false,
         ca_cert_path: Some(ca_path.into()),
         proxied_entities_chain: None,

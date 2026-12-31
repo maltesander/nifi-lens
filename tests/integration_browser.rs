@@ -1,6 +1,6 @@
 //! Integration tests for the Browser tab: CS tree membership, CS
 //! referencing-components, port detail, top-level fixture roster. All
-//! gated on `#[ignore]` — run via `./integration-tests/run.sh` or
+//! gated on `#[ignore]`: run via `./integration-tests/run.sh` or
 //! `cargo test --test integration_browser -- --ignored` after bringing
 //! up the Docker fixture. Loops over every version in
 //! `FIXTURE_VERSIONS`.
@@ -12,7 +12,7 @@
 //! consumes at runtime.
 
 use nifi_lens::client::{NifiClient, NodeKind, PortKind};
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 
 #[path = "common/mod.rs"]
 mod common;
@@ -31,7 +31,6 @@ fn it_context(version: &str) -> ResolvedContext {
         name: context_for(version),
         url: format!("https://localhost:{}", port_for(version)),
         auth: ResolvedAuth::Password { username, password },
-        version_strategy: VersionStrategy::Closest,
         insecure_tls: false,
         ca_cert_path: Some(ca_path.into()),
         proxied_entities_chain: None,

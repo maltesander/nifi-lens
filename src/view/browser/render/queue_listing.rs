@@ -48,17 +48,14 @@ pub fn render_queue_listing(
     f.render_widget(block, area);
 
     if is_empty_queue {
-        let line = Line::from(Span::styled(
-            "queue empty — nothing to list",
-            theme::muted(),
-        ));
+        let line = Line::from(Span::styled("queue empty, nothing to list", theme::muted()));
         f.render_widget(Paragraph::new(line), inner);
         return;
     }
 
     if state.timed_out {
         let line = Line::from(Span::styled(
-            "listing timeout — press r to retry",
+            "listing timed out, press r to retry",
             theme::warning(),
         ));
         f.render_widget(Paragraph::new(line), inner);

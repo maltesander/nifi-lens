@@ -4,10 +4,10 @@
 //! multiple sibling submodules. The four responsibility-focused panels
 //! live in their own files:
 //!
-//! - `components.rs` — Components table (PGs / processors / CSes).
-//! - `nodes.rs` — Nodes list + repositories aggregate row + cert chip.
-//! - `bulletins_noisy.rs` — bulletins sparkline + noisy components table.
-//! - `queues.rs` — unhealthy queues table.
+//! - `components.rs`: Components table (PGs / processors / CSes).
+//! - `nodes.rs`: Nodes list + repositories aggregate row + cert chip.
+//! - `bulletins_noisy.rs`: bulletins sparkline + noisy components table.
+//! - `queues.rs`: unhealthy queues table.
 //!
 //! The node detail modal lives in `node_detail.rs` and is re-exported
 //! here so callers at `crate::view::overview::render::render_node_detail_modal`
@@ -70,7 +70,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &OverviewState) {
     frame.render_widget(components_block, zones[0]);
     components::render_components_table(frame, components_inner, state);
 
-    // Nodes panel — title shows node count when populated.
+    // Nodes panel: title shows node count when populated.
     // When any row has cluster membership data (any_cluster = true) the
     // title switches to the "C/T connected" format.
     let total = state.nodes.nodes.len();

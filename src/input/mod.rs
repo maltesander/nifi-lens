@@ -26,20 +26,16 @@ pub use verb::{
 };
 
 // ---------------------------------------------------------------------------
-// Chord — a single key-combination the keymap can recognize
+// Chord
 // ---------------------------------------------------------------------------
 
 use crossterm::event::{KeyCode, KeyModifiers};
 
-/// A key combination that triggers one `Verb`. May be a single key
-/// (optionally with modifiers) or a two-key leader combo like `g b`.
+/// The key (with modifiers) that triggers one `Verb`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Chord {
     pub key: KeyCode,
     pub mods: KeyModifiers,
-    /// When `Some`, this chord is a two-key combo — the user must press
-    /// `leader` first, then `key`.
-    pub leader: Option<KeyCode>,
 }
 
 impl Chord {
@@ -47,7 +43,6 @@ impl Chord {
         Self {
             key,
             mods: KeyModifiers::NONE,
-            leader: None,
         }
     }
 
@@ -55,7 +50,6 @@ impl Chord {
         Self {
             key,
             mods: KeyModifiers::SHIFT,
-            leader: None,
         }
     }
 
@@ -63,21 +57,13 @@ impl Chord {
         Self {
             key,
             mods: KeyModifiers::CONTROL,
-            leader: None,
         }
     }
 
     /// Render the chord as a human-readable string used by the hint bar
-    /// and help modal. Example: `"Shift+←"`, `"g b"`, `"Ctrl+c"`,
+    /// and help modal. Example: `"Shift+←"`, `"Ctrl+c"`,
     /// `"F3"`, `"↑"`.
     pub fn display(self) -> String {
-        if let Some(leader) = self.leader {
-            return format!(
-                "{} {}",
-                render_key(leader, KeyModifiers::NONE),
-                render_key(self.key, self.mods),
-            );
-        }
         render_key(self.key, self.mods)
     }
 }
@@ -123,7 +109,7 @@ fn render_key(key: KeyCode, mods: KeyModifiers) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Verb trait — single source of truth per action variant
+// Verb trait: single source of truth per action variant
 // ---------------------------------------------------------------------------
 
 /// Context passed to `Verb::enabled()`. Holds a borrow of
@@ -132,7 +118,7 @@ fn render_key(key: KeyCode, mods: KeyModifiers) -> String {
 /// decide whether a verb should render enabled in the hint bar
 /// and dispatch on keypress.
 ///
-/// The `state` field is public by design — `enabled()` impls
+/// The `state` field is public by design, `enabled()` impls
 /// read whatever fields they need.
 #[derive(Clone, Copy, Debug)]
 pub struct HintContext<'a> {
@@ -146,14 +132,14 @@ impl<'a> HintContext<'a> {
 }
 
 /// The contract every action enum implements. Lives in `input/` so that
-/// adding a new variant forces the author to fill in every slot — no
+/// adding a new variant forces the author to fill in every slot, no
 /// string tables, no drift between binding and label.
 pub trait Verb: Copy + 'static {
     /// The key or key combination that triggers this verb.
     fn chord(self) -> Chord;
 
     /// Long form shown in the help modal. Imperative phrase, lower
-    /// case, no trailing punctuation — e.g. `"drill / activate /
+    /// case, no trailing punctuation, e.g. `"drill / activate /
     /// submit"`, `"toggle error filter"`, `"history back"`.
     fn label(self) -> &'static str;
 
@@ -170,12 +156,12 @@ pub trait Verb: Copy + 'static {
     /// longer when the bar is narrow. Scale: `0..=255`. Suggested
     /// bands:
     ///
-    /// - `100` — core verbs that must always be visible (`Enter`,
+    /// - `100`: core verbs that must always be visible (`Enter`,
     ///   `Esc`, primary navigation).
-    /// - `80` — frequently-used verbs (`?` help, search, submit
+    /// - `80`: frequently-used verbs (`?` help, search, submit
     ///   query).
-    /// - `50` — default for most view-local verbs.
-    /// - `20`..`40` — rarely-used controls (`RaiseCap`, debug flags).
+    /// - `50`: default for most view-local verbs.
+    /// - `20`..`40`: rarely-used controls (`RaiseCap`, debug flags).
     ///
     /// The buckets are advisory; the dispatcher never reads
     /// absolute numbers, only the relative ordering.
@@ -185,7 +171,7 @@ pub trait Verb: Copy + 'static {
 
     /// If false, this verb is advertised only in the help modal (`?`),
     /// not in the per-frame status-bar hint strip. Default: `true`.
-    /// Use sparingly — only when a UI element adjacent to the hint bar
+    /// Use sparingly, only when a UI element adjacent to the hint bar
     /// already surfaces the same shortcut (e.g. the Bulletins
     /// `[E n] [W n] [I n]` chips surface `1/2/3`).
     fn show_in_hint_bar(self) -> bool {
@@ -198,16 +184,13 @@ pub trait Verb: Copy + 'static {
     ///
     /// The `'static` slice means `Verb` is only suitable for
     /// unit-like enums or those with a small fixed set of
-    /// parameterised variants (e.g. `TabAction::Goto(1..=5)`
-    /// — each concrete `Jump(n)` is listed explicitly). Truly
-    /// parametric actions (e.g. a future `GotoPg(Uuid)`) cannot
-    /// implement `Verb` and must route through a different
-    /// mechanism.
+    /// parameterised variants, each listed explicitly (for example
+    /// `TabAction::Goto(1)` to `Goto(5)`).
     fn all() -> &'static [Self];
 }
 
 // ---------------------------------------------------------------------------
-// InputEvent — the output of KeyMap::translate
+// InputEvent: the output of KeyMap::translate
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,7 +205,7 @@ pub enum InputEvent {
 }
 
 // ---------------------------------------------------------------------------
-// KeyMap — translates KeyEvent → InputEvent
+// KeyMap: translates KeyEvent → InputEvent
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Default)]
@@ -238,7 +221,7 @@ impl KeyMap {
 
         // Transport-level normalization: crossterm delivers Shift+Tab as
         // `KeyCode::BackTab` with `KeyModifiers::SHIFT` already set, but
-        // `BackTab` *means* Shift+Tab — the extra SHIFT bit is redundant
+        // `BackTab` *means* Shift+Tab. The extra SHIFT bit is redundant
         // and breaks the strict modifier equality in `chord_matches`.
         // Strip it so chords declared as `Chord::simple(BackTab)` match.
         if key.code == KeyCode::BackTab {
@@ -246,7 +229,7 @@ impl KeyMap {
         }
 
         // Modal shadow gates: each modal owns its own keys while open.
-        // Order doesn't matter — the gates' `is_active` predicates and
+        // Order doesn't matter. The gates' `is_active` predicates and
         // `host_view` checks are mutually exclusive (only one modal can
         // be open on a given tab at a time, and an app-wide modal blocks
         // all of them via `state.modal.is_none()` inside each gate).
@@ -286,7 +269,7 @@ impl KeyMap {
         use crate::app::state::ViewId;
 
         // When the queue listing has focus on the Browser tab,
-        // BrowserQueueVerb chords take priority — they shadow
+        // BrowserQueueVerb chords take priority. They shadow
         // BrowserVerb (`c`/`r` operate on the listing row, not the
         // tree). Vertical-scroll FocusAction chords pass through so
         // handle_focus can drive the row cursor (Up/Down/PgUp/PgDn/
@@ -300,14 +283,14 @@ impl KeyMap {
             {
                 return InputEvent::App(AppAction::Quit);
             }
-            // BrowserQueueVerb chords first (Tab/i/t/c/r/Esc) — these
+            // BrowserQueueVerb chords first (Tab/i/t/c/r/Esc). These
             // own the verbs the listing reduces against.
             for &v in BrowserQueueVerb::all() {
                 if chord_matches(v.chord(), key) {
                     return InputEvent::View(ViewVerb::BrowserQueue(v));
                 }
             }
-            // Scroll keys pass through as FocusAction — handle_focus's
+            // Scroll keys pass through as FocusAction, handle_focus's
             // listing-focus arm drives the row cursor.
             for &a in FocusAction::all() {
                 if matches!(
@@ -437,66 +420,39 @@ impl KeyMap {
         InputEvent::Unmapped
     }
 
-    /// Iterate every registered chord and its symbolic source. Used by
-    /// the F12 debug dump; never called at runtime except on that
-    /// shortcut.
+    /// Every chord with the verb it is declared by, for the `F12` dump.
     pub fn reverse_table(&self) -> Vec<(String, String)> {
-        use crate::input::{
-            AppAction, BrowserVerb, BulletinsVerb, ContentModalVerb, EventsVerb, EventsWatchVerb,
-            FocusAction, HistoryAction, ParameterContextModalVerb, TabAction, TracerVerb, Verb,
-            VersionControlModalVerb,
-        };
-        let mut out: Vec<(String, String)> = Vec::new();
-        for &v in FocusAction::all() {
-            out.push((v.chord().display(), format!("FocusAction::{v:?}")));
+        fn add<V: Verb + std::fmt::Debug>(out: &mut Vec<(String, String)>, name: &str) {
+            for &v in V::all() {
+                out.push((v.chord().display(), format!("{name}::{v:?}")));
+            }
         }
-        for &v in HistoryAction::all() {
-            out.push((v.chord().display(), format!("HistoryAction::{v:?}")));
-        }
-        for &v in TabAction::all() {
-            out.push((v.chord().display(), format!("TabAction::{v:?}")));
-        }
-        for &v in AppAction::all() {
-            out.push((v.chord().display(), format!("AppAction::{v:?}")));
-        }
-        for &v in BulletinsVerb::all() {
-            out.push((v.chord().display(), format!("BulletinsVerb::{v:?}")));
-        }
-        for &v in BrowserVerb::all() {
-            out.push((v.chord().display(), format!("BrowserVerb::{v:?}")));
-        }
-        for &v in EventsVerb::all() {
-            out.push((v.chord().display(), format!("EventsVerb::{v:?}")));
-        }
-        for &v in EventsWatchVerb::all() {
-            out.push((v.chord().display(), format!("EventsWatchVerb::{v:?}")));
-        }
-        for &v in TracerVerb::all() {
-            out.push((v.chord().display(), format!("TracerVerb::{v:?}")));
-        }
-        for &v in ContentModalVerb::all() {
-            out.push((v.chord().display(), format!("ContentModalVerb::{v:?}")));
-        }
-        for &v in VersionControlModalVerb::all() {
-            out.push((
-                v.chord().display(),
-                format!("VersionControlModalVerb::{v:?}"),
-            ));
-        }
-        for &v in ParameterContextModalVerb::all() {
-            out.push((
-                v.chord().display(),
-                format!("ParameterContextModalVerb::{v:?}"),
-            ));
-        }
+        let mut out = Vec::new();
+        add::<FocusAction>(&mut out, "FocusAction");
+        add::<HistoryAction>(&mut out, "HistoryAction");
+        add::<TabAction>(&mut out, "TabAction");
+        add::<AppAction>(&mut out, "AppAction");
+        add::<OverviewVerb>(&mut out, "OverviewVerb");
+        add::<OverviewReportingTasksVerb>(&mut out, "OverviewReportingTasksVerb");
+        add::<BulletinsVerb>(&mut out, "BulletinsVerb");
+        add::<BulletinsDetailModalVerb>(&mut out, "BulletinsDetailModalVerb");
+        add::<BrowserVerb>(&mut out, "BrowserVerb");
+        add::<BrowserQueueVerb>(&mut out, "BrowserQueueVerb");
+        add::<BrowserPeekVerb>(&mut out, "BrowserPeekVerb");
+        add::<VersionControlModalVerb>(&mut out, "VersionControlModalVerb");
+        add::<ParameterContextModalVerb>(&mut out, "ParameterContextModalVerb");
+        add::<ActionHistoryModalVerb>(&mut out, "ActionHistoryModalVerb");
+        add::<AccessModalVerb>(&mut out, "AccessModalVerb");
+        add::<IdentityModalVerb>(&mut out, "IdentityModalVerb");
+        add::<EventsVerb>(&mut out, "EventsVerb");
+        add::<EventsWatchVerb>(&mut out, "EventsWatchVerb");
+        add::<TracerVerb>(&mut out, "TracerVerb");
+        add::<ContentModalVerb>(&mut out, "ContentModalVerb");
         out
     }
 }
 
 pub(crate) fn chord_matches(chord: Chord, key: crossterm::event::KeyEvent) -> bool {
-    if chord.leader.is_some() {
-        return false; // leader combos are not dispatched directly
-    }
     chord.key == key.code && chord.mods == key.modifiers
 }
 
@@ -533,7 +489,7 @@ mod tests {
     fn chord_display_backtab_is_shift_tab_without_extra_prefix() {
         // crossterm delivers Shift+Tab as KeyCode::BackTab with no
         // modifier bits set. The render_key short-circuit prevents us
-        // from emitting "Shift+Shift+Tab" — this test locks it in.
+        // from emitting "Shift+Shift+Tab". This test locks it in.
         assert_eq!(
             Chord::simple(crossterm::event::KeyCode::BackTab).display(),
             "Shift+Tab"
@@ -580,6 +536,7 @@ mod keymap_tests {
         let mut s = state_for(ViewId::Tracer);
         s.tracer.content_modal = Some(ContentModalState {
             event_id: 1,
+            cluster_node_id: None,
             header: ContentModalHeader {
                 event_type: "DROP".into(),
                 event_timestamp_iso: String::new(),
@@ -714,7 +671,7 @@ mod keymap_tests {
     #[test]
     fn shift_back_tab_is_focus_prev_pane() {
         // crossterm delivers Shift+Tab as KeyCode::BackTab with the SHIFT
-        // modifier bit set — not with KeyModifiers::NONE. The chord table
+        // modifier bit set, not with KeyModifiers::NONE. The chord table
         // must translate both the "bare" BackTab used internally by tests
         // and the SHIFT-decorated BackTab emitted by real terminals.
         let km = KeyMap::default();
@@ -780,9 +737,7 @@ mod keymap_tests {
     }
 
     #[test]
-    fn r_on_events_produces_events_refresh_not_bulletins_refresh() {
-        // Cross-view chord collision: `r` is bound to both BulletinsVerb::Common(CommonVerb::Refresh)
-        // and EventsVerb::Common(CommonVerb::Refresh). With view-aware translate, the active view wins.
+    fn r_refreshes_events_and_is_unbound_on_bulletins() {
         let km = KeyMap::default();
         assert_eq!(
             km.translate(press(KeyCode::Char('r')), &state_for(ViewId::Events)),
@@ -790,9 +745,7 @@ mod keymap_tests {
         );
         assert_eq!(
             km.translate(press(KeyCode::Char('r')), &state_for(ViewId::Bulletins)),
-            InputEvent::View(ViewVerb::Bulletins(BulletinsVerb::Common(
-                CommonVerb::Refresh
-            )))
+            InputEvent::Unmapped
         );
     }
 
@@ -847,7 +800,6 @@ mod keymap_tests {
             .chain(HistoryAction::all().iter().map(|v| v.chord()))
             .chain(TabAction::all().iter().map(|v| v.chord()))
             .chain(AppAction::all().iter().map(|v| v.chord()))
-            // GoTarget removed — no longer implements Verb
             .chain(BulletinsVerb::all().iter().map(|v| v.chord()))
             .chain(BrowserVerb::all().iter().map(|v| v.chord()))
             .chain(EventsVerb::all().iter().map(|v| v.chord()))
@@ -865,17 +817,11 @@ mod keymap_tests {
         use std::collections::HashSet;
 
         fn check<V: Verb>(name: &str) {
-            let mut seen: HashSet<(
-                crossterm::event::KeyCode,
-                crossterm::event::KeyModifiers,
-                Option<crossterm::event::KeyCode>,
-            )> = HashSet::new();
+            let mut seen: HashSet<(crossterm::event::KeyCode, crossterm::event::KeyModifiers)> =
+                HashSet::new();
             for &v in V::all() {
                 let c = v.chord();
-                assert!(
-                    seen.insert((c.key, c.mods, c.leader)),
-                    "duplicate chord in {name}"
-                );
+                assert!(seen.insert((c.key, c.mods)), "duplicate chord in {name}");
             }
         }
         // BrowserVerb intentionally has two verbs on chord `p`:
@@ -902,18 +848,15 @@ mod keymap_tests {
                 "exactly OpenProperties and OpenParameterContext share chord `p`"
             );
             // All OTHER BrowserVerb chords are unique.
-            let mut seen: HashSet<(
-                crossterm::event::KeyCode,
-                crossterm::event::KeyModifiers,
-                Option<crossterm::event::KeyCode>,
-            )> = HashSet::new();
+            let mut seen: HashSet<(crossterm::event::KeyCode, crossterm::event::KeyModifiers)> =
+                HashSet::new();
             for &v in BrowserVerb::all() {
                 if v.chord() == p_chord {
                     continue; // intentional shared chord
                 }
                 let c = v.chord();
                 assert!(
-                    seen.insert((c.key, c.mods, c.leader)),
+                    seen.insert((c.key, c.mods)),
                     "unexpected duplicate chord in BrowserVerb (non-p)"
                 );
             }
@@ -922,7 +865,6 @@ mod keymap_tests {
         check::<crate::input::HistoryAction>("HistoryAction");
         check::<crate::input::TabAction>("TabAction");
         check::<crate::input::AppAction>("AppAction");
-        // GoTarget removed — no longer implements Verb
         check::<crate::input::BulletinsVerb>("BulletinsVerb");
         check_browser();
         check::<crate::input::EventsVerb>("EventsVerb");
@@ -1147,5 +1089,38 @@ mod keymap_tests {
             ev,
             InputEvent::Focus(crate::input::FocusAction::Ascend)
         ));
+    }
+
+    #[test]
+    fn reverse_table_covers_every_verb_enum() {
+        let table = KeyMap::default().reverse_table();
+        for name in [
+            "FocusAction",
+            "HistoryAction",
+            "TabAction",
+            "AppAction",
+            "OverviewVerb",
+            "OverviewReportingTasksVerb",
+            "BulletinsVerb",
+            "BulletinsDetailModalVerb",
+            "BrowserVerb",
+            "BrowserQueueVerb",
+            "BrowserPeekVerb",
+            "VersionControlModalVerb",
+            "ParameterContextModalVerb",
+            "ActionHistoryModalVerb",
+            "AccessModalVerb",
+            "IdentityModalVerb",
+            "EventsVerb",
+            "EventsWatchVerb",
+            "TracerVerb",
+            "ContentModalVerb",
+        ] {
+            let prefix = format!("{name}::");
+            assert!(
+                table.iter().any(|(_, source)| source.starts_with(&prefix)),
+                "{name} is missing"
+            );
+        }
     }
 }

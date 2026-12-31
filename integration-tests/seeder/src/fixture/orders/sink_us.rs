@@ -1,13 +1,13 @@
-//! sink-us/ — bound to fixture-pc-region-us (chain depth 3).
+//! sink-us/: bound to fixture-pc-region-us (chain depth 3).
 //!
 //! Stages:
 //!   in-us (input port)
 //!   UpdateAttribute-tag-region (compliance = #{compliance_tag}, region = #{region_filter})
-//!   ConvertRecord (JSON -> Parquet)        — uses scoped Parquet CSes
-//!   UpdateRecord-parquet-tag (adds audit_id; CONTENT_MODIFIED — Parquet↔Parquet diff)
+//!   ConvertRecord (JSON -> Parquet)       : uses scoped Parquet CSes
+//!   UpdateRecord-parquet-tag (adds audit_id; CONTENT_MODIFIED: Parquet↔Parquet diff)
 //!   LogAttribute-INFO
 
-use nifi_rust_client::dynamic::DynamicClient;
+use nifi_rust_client::NifiClient;
 
 use crate::entities::{make_processor, props};
 use crate::error::Result;
@@ -24,7 +24,7 @@ pub struct SinkUsIds {
 }
 
 pub async fn seed(
-    client: &DynamicClient,
+    client: &NifiClient,
     orders_pg_id: &str,
     contexts: &OrdersContextIds,
 ) -> Result<SinkUsIds> {
@@ -102,7 +102,7 @@ pub async fn seed(
             // "AUDITED-PARQUET" tag. We mutate an existing schema
             // field rather than adding a new one (e.g. /audit_id)
             // because ParquetRecordSetWriter inherits the reader's
-            // schema and silently drops new fields — the output
+            // schema and silently drops new fields: the output
             // would be byte-equal to input and produce nothing for
             // the diff modal. UpdateRecord's default replacement
             // strategy is "Literal Value", which means EL-with-field-
@@ -184,7 +184,7 @@ pub async fn seed(
         wait_for_valid(client, id, name).await?;
         start_processor(client, id).await?;
     }
-    // in-us input port intentionally not started here — orders::seed
+    // in-us input port intentionally not started here: orders::seed
     // wires the parent-level connection and starts border ports.
 
     Ok(SinkUsIds { pg_id, in_port_id })

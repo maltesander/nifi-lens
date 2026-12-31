@@ -26,7 +26,7 @@ pub const MIN_HEIGHT: u16 = 20;
 pub const LOADING_LABEL: &str = "loading…";
 
 /// Render the "terminal too small" degradation IF the area is below
-/// the minimum. Returns `true` when the modal degraded — callers should
+/// the minimum. Returns `true` when the modal degraded. Callers should
 /// short-circuit their normal render in that case.
 pub fn render_too_small(frame: &mut Frame, area: Rect) -> bool {
     if area.width >= MIN_WIDTH && area.height >= MIN_HEIGHT {
@@ -41,7 +41,7 @@ pub fn render_too_small(frame: &mut Frame, area: Rect) -> bool {
 /// Three-state load gate shared by per-component modals (Access,
 /// Identity) whose render bodies branch on a `Loading / Failed / Loaded`
 /// status enum. Each modal owns its own status type; the conversion to
-/// `LoadGate` happens at the call site (or via `LoadStatus::as_load_gate`).
+/// `LoadGate` happens at the call site.
 pub enum LoadGate<'a> {
     Loading,
     Failed(&'a str),
@@ -68,20 +68,11 @@ impl<T> LoadStatus<T> {
             _ => None,
         }
     }
-
-    /// Project to a `LoadGate` for use with `render_load_gate`.
-    pub fn as_load_gate(&self) -> LoadGate<'_> {
-        match self {
-            Self::Loading => LoadGate::Loading,
-            Self::Failed(err) => LoadGate::Failed(err),
-            Self::Loaded(_) => LoadGate::Loaded,
-        }
-    }
 }
 
 /// Render the modal load-status placeholder for `Loading` / `Failed`,
 /// or do nothing for `Loaded`. Returns `true` when a placeholder was
-/// drawn — callers should short-circuit their normal render.
+/// drawn. Callers should short-circuit their normal render.
 pub fn render_load_gate(frame: &mut Frame, area: Rect, gate: LoadGate<'_>) -> bool {
     match gate {
         LoadGate::Loading => {
@@ -105,7 +96,7 @@ pub fn render_load_gate(frame: &mut Frame, area: Rect, gate: LoadGate<'_>) -> bo
 /// Render a footer hint strip from a slice of verbs. Filters out verbs
 /// where `show_in_hint_bar()` returns false or `hint()` is empty, then
 /// formats the survivors as `[chord] hint · [chord] hint` rendered with
-/// `theme::muted()`. Caller can pass `V::all()` directly — filtering is
+/// `theme::muted()`. Caller can pass `V::all()` directly, filtering is
 /// internal so call sites stay trivial.
 pub fn render_verb_hint_strip<V: Verb>(frame: &mut Frame, area: Rect, verbs: &[V]) {
     render_verb_hint_strip_with(frame, area, verbs, |_| true);
@@ -115,7 +106,7 @@ pub fn render_verb_hint_strip<V: Verb>(frame: &mut Frame, area: Rect, verbs: &[V
 /// `enabled` predicate so modals can hide chords whose preconditions
 /// are not met (e.g. `n`/`N` only after a search is committed). The
 /// filter composes with the standard `show_in_hint_bar` / `hint()`
-/// gates — a verb must pass all three to render.
+/// gates. A verb must pass all three to render.
 pub fn render_verb_hint_strip_with<V: Verb>(
     frame: &mut Frame,
     area: Rect,
@@ -189,20 +180,9 @@ mod tests {
     }
 
     #[test]
-    fn load_status_loaded_exposes_payload_and_gates_loaded() {
+    fn load_status_loaded_exposes_payload() {
         let s: LoadStatus<i32> = LoadStatus::Loaded(42);
         assert_eq!(s.loaded(), Some(&42));
-        assert!(matches!(s.as_load_gate(), LoadGate::Loaded));
-    }
-
-    #[test]
-    fn load_status_failed_carries_message_to_gate() {
-        let s: LoadStatus<i32> = LoadStatus::Failed("boom".into());
-        assert!(s.loaded().is_none());
-        match s.as_load_gate() {
-            LoadGate::Failed(err) => assert_eq!(err, "boom"),
-            _ => panic!("expected Failed"),
-        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! `nifilens config init` — writes a commented template at the default path.
+//! `nifilens config init`: writes a commented template at the default path.
 
 use std::path::{Path, PathBuf};
 
@@ -23,11 +23,11 @@ current_context = "dev"
 # Timestamp display options for the Bulletins and Tracer tabs.
 # [ui]
 # # Timestamp display format:
-# #   "short"  — HH:MM:SS for today, "MMM DD HH:MM:SS" for older
-# #   "iso"    — 2026-04-12T14:32:18Z
-# #   "human"  — Apr 12 14:32:18
+# #   "short" : HH:MM:SS for today, "MMM DD HH:MM:SS" for older
+# #   "iso"   : 2026-04-12T14:32:18Z
+# #   "human" : Apr 12 14:32:18
 # timestamp_format = "short"
-# # "utc" or "local" — "local" uses the host machine time zone.
+# # "utc" or "local": "local" uses the host machine time zone.
 # timestamp_tz = "utc"
 
 # Example context. Duplicate this block for additional clusters.
@@ -36,32 +36,8 @@ current_context = "dev"
 # the CLI.
 name = "dev"
 
-# Base URL of the NiFi instance (https:// required).
+# Base URL of the NiFi instance (use https://).
 url = "https://nifi-dev.internal:8443"
-
-# Authentication. Three types are supported:
-#
-#   type = "password"  — username + password (or password_env)
-#   type = "token"     — pre-obtained JWT (token or token_env)
-#   type = "mtls"      — mutual TLS with client_identity_path
-#
-# Password is read from an environment variable. Export it before running
-# nifilens:
-#
-#     export NIFILENS_DEV_PASSWORD=...
-#
-# Alternatively, replace `password_env = "..."` with `password = "..."` to
-# use a literal (nifilens will emit a warning on every load).
-[contexts.auth]
-type = "password"
-username = "admin"
-password_env = "NIFILENS_DEV_PASSWORD"
-
-# How to map the detected NiFi version to a supported API module:
-#   "strict"   — exact major.minor match; fail otherwise (default)
-#   "closest"  — nearest supported minor; ties go to the lower version
-#   "latest"   — highest supported minor within the same major
-version_strategy = "strict"
 
 # If true: accept any TLS certificate, skip hostname verification.
 # Use only for local dev against self-signed certs; prefer ca_cert_path.
@@ -77,20 +53,36 @@ insecure_tls = false
 # http_proxy_url  = "http://proxy.internal:3128"
 # https_proxy_url = "http://proxy.internal:3128"
 
-# Poll cadences for the central cluster store. Values use the humantime
-# format — examples: "5s", "750ms", "2m", "1h30m". Defaults shown.
+# Authentication. Three types are supported:
+#
+#   type = "password" : username + password (or password_env)
+#   type = "token"    : pre-obtained JWT (token or token_env)
+#   type = "mtls"     : mutual TLS with client_identity_path
+#
+# Password is read from an environment variable. Export it before running
+# nifilens:
+#
+#     export NIFILENS_DEV_PASSWORD=...
+#
+# Alternatively, replace `password_env = "..."` with `password = "..."` to
+# use a literal (nifilens will emit a warning on every load).
+[contexts.auth]
+type = "password"
+username = "admin"
+password_env = "NIFILENS_DEV_PASSWORD"
+
+# Poll cadences for the central cluster store. Examples:
+# "5s", "750ms", "2m", "1h30m". Defaults shown.
 # Cadences scale adaptively up to `max_interval` on slow clusters and
 # are jittered by ±`jitter_percent/100` to avoid synchronized bursts.
-# Out-of-band values (below the cluster-hammering floor or above the
-# ui-feels-stale ceiling) produce a warning in the log file but are
-# accepted as-is.
+# Unusually short or long values are logged as a warning. The minimum is 500ms.
 #
 # [polling.cluster]
 # root_pg_status              = "10s"   # recursive PG/processor/connection walk
 # controller_services         = "10s"   # root-scoped controller services
 # controller_status           = "10s"   # /flow/status aggregate counters
 # system_diagnostics          = "30s"   # /system-diagnostics (nodewise if available)
-# bulletins                   = "5s"    # /flow/bulletin-board cursor poll
+# bulletins                   = "5s"    # /flow/bulletin-board poll
 # cluster_nodes               = "5s"    # /controller/cluster membership + heartbeat ages
 # tls_certs                   = "1h"    # per-node TLS server-cert expiry probe
 # connections_by_pg           = "15s"   # per-PG connection endpoint backfill
@@ -122,7 +114,7 @@ pub struct BootstrapMessage {
 /// Decide whether a missing config file should auto-bootstrap. Returns
 /// `Ok(Some(_))` after writing a template at the platform default; the
 /// caller prints guidance and exits. Returns `Ok(None)` when the user
-/// explicitly passed `--config <path>` — in that case the caller should
+/// explicitly passed `--config <path>`. In that case the caller should
 /// propagate the original `ConfigMissing` error so the user knows their
 /// explicit path is wrong (not that we silently bootstrapped a different
 /// file).
@@ -208,7 +200,7 @@ mod tests {
     fn template_polling_defaults_when_block_commented() {
         use std::time::Duration;
         let parsed: crate::config::Config = toml::from_str(TEMPLATE).expect("template parses");
-        // Spot-check the cluster cadences — the full set is exercised in
+        // Spot-check the cluster cadences. The full set is exercised in
         // `config::polling` and `cluster::config`.
         assert_eq!(
             parsed.polling.cluster.root_pg_status,
@@ -235,5 +227,16 @@ mod tests {
             parsed.tracer.ceiling.diff,
             Some(16 * crate::bytes::MIB as usize)
         );
+    }
+
+    /// Options that follow `[contexts.auth]` would silently belong to that table.
+    #[test]
+    fn commented_context_options_of_the_template_reach_the_context() {
+        let toml = TEMPLATE
+            .replace("# ca_cert_path =", "ca_cert_path =")
+            .replace("# proxy_url =", "proxy_url =");
+        let config: crate::config::Config = toml::from_str(&toml).unwrap();
+        assert!(config.contexts[0].ca_cert_path.is_some());
+        assert!(config.contexts[0].proxy_url.is_some());
     }
 }

@@ -551,7 +551,7 @@ mod tests {
 
     #[test]
     fn scroll_window_zero_visible_rows() {
-        // Degenerate window — caller asked for 0 rows. Return something sane.
+        // Degenerate window, caller asked for 0 rows. Return something sane.
         let w = compute_scroll_window(5, 10, 0);
         assert_eq!(
             w,

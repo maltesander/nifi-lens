@@ -2,7 +2,7 @@
 //! and `/flowfile-queues/{id}/flowfiles/{uuid}` (flowfile peek).
 
 use nifi_rust_client::NifiError;
-use nifi_rust_client::dynamic::types::{FlowFileDto, ListingRequestDto};
+use nifi_rust_client::types::{FlowFileDto, ListingRequestDto};
 
 use crate::client::NifiClient;
 use crate::error::NifiLensError;
@@ -50,7 +50,7 @@ pub async fn poll_listing_request(
 ///
 /// Calls `DELETE /nifi-api/flowfile-queues/{id}/listing-requests/{listing-request-id}`.
 /// `NifiError::NotFound` → `Ok(())` (the request was already cleaned up by NiFi).
-/// All other errors are logged at `warn!` and also return `Ok(())` — the caller
+/// All other errors are logged at `warn!` and also return `Ok(())`: the caller
 /// is performing teardown and cannot meaningfully recover.
 pub async fn cancel_listing_request(
     client: &NifiClient,
@@ -64,7 +64,7 @@ pub async fn cancel_listing_request(
     {
         Ok(_) => Ok(()),
         Err(NifiError::NotFound { .. }) => {
-            // Already gone — treat as success.
+            // Already gone: treat as success.
             Ok(())
         }
         Err(err) => {
@@ -131,9 +131,9 @@ mod tests {
             .await;
         let inner = nifi_rust_client::NifiClientBuilder::new(&server.uri())
             .expect("builder")
-            .build_dynamic()
-            .expect("dynamic");
-        inner.detect_version().await.expect("detect_version");
+            .build()
+            .expect("client");
+        inner.server_version().await.expect("server_version");
         let version = semver::Version::parse("2.6.0").expect("parse");
         Arc::new(RwLock::new(NifiClient::from_parts(inner, "test", version)))
     }
@@ -156,8 +156,8 @@ mod tests {
             .mount(&server)
             .await;
 
-        let guard = client.read().await;
-        let dto = submit_listing_request(&guard, "q1").await.expect("ok");
+        let client = client.read().await.clone();
+        let dto = submit_listing_request(&client, "q1").await.expect("ok");
         assert_eq!(dto.id, Some("req-1".to_string()));
         assert_eq!(dto.state, Some("WAITING".to_string()));
         assert_eq!(dto.finished, Some(false));
@@ -193,8 +193,8 @@ mod tests {
             .mount(&server)
             .await;
 
-        let guard = client.read().await;
-        let dto = poll_listing_request(&guard, "q1", "req-1")
+        let client = client.read().await.clone();
+        let dto = poll_listing_request(&client, "q1", "req-1")
             .await
             .expect("ok");
         assert_eq!(dto.finished, Some(true));
@@ -221,8 +221,8 @@ mod tests {
             .mount(&server)
             .await;
 
-        let guard = client.read().await;
-        cancel_listing_request(&guard, "q1", "req-1")
+        let client = client.read().await.clone();
+        cancel_listing_request(&client, "q1", "req-1")
             .await
             .expect("ok");
     }
@@ -240,9 +240,9 @@ mod tests {
             .mount(&server)
             .await;
 
-        let guard = client.read().await;
-        // Must return Ok(()) even on 404 — best-effort cleanup.
-        cancel_listing_request(&guard, "q1", "req-1")
+        let client = client.read().await.clone();
+        // Must return Ok(()) even on 404: best-effort cleanup.
+        cancel_listing_request(&client, "q1", "req-1")
             .await
             .expect("404 is swallowed");
     }
@@ -270,8 +270,8 @@ mod tests {
             .mount(&server)
             .await;
 
-        let guard = client.read().await;
-        let dto = get_flowfile(&guard, "q1", "ff-aaaa", Some("node-7"))
+        let client = client.read().await.clone();
+        let dto = get_flowfile(&client, "q1", "ff-aaaa", Some("node-7"))
             .await
             .expect("ok");
         let attrs = dto.attributes.expect("attributes present");
@@ -301,8 +301,8 @@ mod tests {
             .mount(&server)
             .await;
 
-        let guard = client.read().await;
-        get_flowfile(&guard, "q1", "ff-bbbb", None)
+        let client = client.read().await.clone();
+        get_flowfile(&client, "q1", "ff-bbbb", None)
             .await
             .expect("ok");
 

@@ -39,6 +39,7 @@ use crate::layout;
 use crate::theme;
 use crate::view::browser::state::{BrowserState, DetailFocus, DetailSection, DetailSections};
 use crate::widget::panel::Panel;
+use crate::widget::text::{clock_time, offset_u16, skip_cols, truncate_to_width};
 
 pub fn render(
     frame: &mut Frame,
@@ -127,7 +128,7 @@ fn render_identity_panel(
         let comments = if d.comments.is_empty() {
             "—".to_string()
         } else {
-            truncate(&d.comments, w)
+            truncate_to_width(&d.comments, w)
         };
 
         let flag = |on: bool, label: &str| {
@@ -141,15 +142,15 @@ fn render_identity_panel(
         vec![
             Line::from(vec![
                 Span::styled("type     ", theme::muted()),
-                Span::raw(truncate(&d.type_name, w)),
+                Span::raw(truncate_to_width(&d.type_name, w)),
             ]),
             Line::from(vec![
                 Span::styled("bundle   ", theme::muted()),
-                Span::raw(truncate(&d.bundle, w)),
+                Span::raw(truncate_to_width(&d.bundle, w)),
             ]),
             Line::from(vec![
                 Span::styled("parent   ", theme::muted()),
-                Span::raw(truncate(&parent, w)),
+                Span::raw(truncate_to_width(&parent, w)),
             ]),
             Line::from(vec![
                 Span::styled("comments ", theme::muted()),
@@ -201,7 +202,10 @@ fn render_validation_errors_panel(
         .iter()
         .map(|e| Line::from(Span::styled(e.as_str(), theme::error())))
         .collect();
-    frame.render_widget(Paragraph::new(lines).scroll((0, x_offset as u16)), inner);
+    frame.render_widget(
+        Paragraph::new(lines).scroll((0, offset_u16(x_offset))),
+        inner,
+    );
 }
 
 fn render_properties_panel(
@@ -249,7 +253,7 @@ fn render_properties_panel(
         .map(|(k, v)| {
             let value_cell = match super::format_property_value(v, owning_pg_id, state) {
                 Some(formatted) => Cell::from(formatted),
-                None => Cell::from(char_skip(v, x_offset)),
+                None => Cell::from(skip_cols(v, x_offset)),
             };
             Row::new(vec![Cell::from(k.clone()), value_cell])
         })
@@ -334,7 +338,7 @@ fn render_referencing_components_panel(
             Row::new(vec![
                 state_cell(&r.kind, &r.state),
                 Cell::from(kind_abbrev(&r.kind)),
-                Cell::from(char_skip(&r.name, x_offset)),
+                Cell::from(skip_cols(&r.name, x_offset)),
                 Cell::from(r.active_thread_count.to_string()),
             ])
         })
@@ -404,9 +408,9 @@ fn render_recent_bulletins_panel(
             let sev_style = severity_style(&b.level);
             let msg = crate::view::bulletins::state::strip_component_prefix(&b.message).to_string();
             Row::new(vec![
-                Cell::from(short_time(&b.timestamp_iso, &b.timestamp_human)),
+                Cell::from(clock_time(&b.timestamp_iso, &b.timestamp_human)),
                 Cell::from(sev).style(sev_style),
-                Cell::from(char_skip(&msg, x_offset)),
+                Cell::from(skip_cols(&msg, x_offset)),
             ])
         })
         .collect();
@@ -425,41 +429,6 @@ fn render_recent_bulletins_panel(
         ts.select(Some(rows[my_idx]));
     }
     frame.render_stateful_widget(table, inner, &mut ts);
-}
-
-/// Extract `HH:MM:SS` from an ISO-8601 timestamp, falling back to a
-/// short slice of the human-readable form when the ISO field is empty.
-fn short_time(iso: &str, human: &str) -> String {
-    if iso.len() >= 19 {
-        let t = &iso[11..19];
-        if t.as_bytes().get(2) == Some(&b':') && t.as_bytes().get(5) == Some(&b':') {
-            return t.to_string();
-        }
-    }
-    for i in 0..human.len().saturating_sub(7) {
-        let slice = &human[i..i + 8];
-        if slice.as_bytes()[2] == b':' && slice.as_bytes()[5] == b':' {
-            return slice.to_string();
-        }
-    }
-    "--:--:--".to_string()
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if max == 0 {
-        return String::new();
-    }
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let head: String = s.chars().take(max.saturating_sub(1)).collect();
-        format!("{head}…")
-    }
-}
-
-/// Skip the first `n` Unicode scalar values from `s`, returning the remainder.
-fn char_skip(s: &str, n: usize) -> String {
-    s.chars().skip(n).collect()
 }
 
 #[cfg(test)]

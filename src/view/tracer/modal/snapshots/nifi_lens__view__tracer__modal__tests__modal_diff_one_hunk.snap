@@ -1,6 +1,5 @@
 ---
 source: src/view/tracer/modal/mod.rs
-assertion_line: 316
 expression: terminal.backend().buffer()
 ---
 Buffer {
@@ -14,9 +13,9 @@ Buffer {
         "┃   Input     Output     Diff                                                                      ┃",
         "┃                                                                                                  ┃",
         "┃     │      │ @@ input L3 · output L3 @@                                                          ┃",
+        "┃   3 │      │ - "total":299.00                                                                    ┃",
         "┃     │    3 │ + "total":329.99,                                                                   ┃",
         "┃     │    4 │ + "tax":30.99                                                                       ┃",
-        "┃                                                                                                  ┃",
         "┃                                                                                                  ┃",
         "┃                                                                                                  ┃",
         "┃                                                                                                  ┃",
@@ -55,14 +54,16 @@ Buffer {
         x: 41, y: 7, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 99, y: 7, fg: Cyan, bg: Reset, underline: Reset, modifier: BOLD,
         x: 1, y: 8, fg: DarkGray, bg: Reset, underline: Reset, modifier: NONE,
-        x: 15, y: 8, fg: Green, bg: Reset, underline: Reset, modifier: NONE,
-        x: 32, y: 8, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 15, y: 8, fg: Red, bg: Reset, underline: Reset, modifier: NONE,
+        x: 31, y: 8, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 99, y: 8, fg: Cyan, bg: Reset, underline: Reset, modifier: BOLD,
         x: 1, y: 9, fg: DarkGray, bg: Reset, underline: Reset, modifier: NONE,
         x: 15, y: 9, fg: Green, bg: Reset, underline: Reset, modifier: NONE,
-        x: 28, y: 9, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 32, y: 9, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 99, y: 9, fg: Cyan, bg: Reset, underline: Reset, modifier: BOLD,
-        x: 1, y: 10, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 1, y: 10, fg: DarkGray, bg: Reset, underline: Reset, modifier: NONE,
+        x: 15, y: 10, fg: Green, bg: Reset, underline: Reset, modifier: NONE,
+        x: 28, y: 10, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 99, y: 10, fg: Cyan, bg: Reset, underline: Reset, modifier: BOLD,
         x: 1, y: 11, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 99, y: 11, fg: Cyan, bg: Reset, underline: Reset, modifier: BOLD,

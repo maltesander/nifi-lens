@@ -1,13 +1,13 @@
 //! NiFi `/policies/*` fetchers for the access modal.
 //!
-//! View-local — never invoked from `ClusterStore`.
+//! View-local, never invoked from `ClusterStore`.
 
 use crate::client::NifiClient;
 use crate::error::NifiLensError;
 use crate::view::browser::state::access_modal::{Axis, AxisOutcome, TenantRef, axis_resource};
 use futures::StreamExt;
 use nifi_rust_client::NifiError;
-use nifi_rust_client::dynamic::types::TenantEntity;
+use nifi_rust_client::types::TenantEntity;
 use std::collections::HashMap;
 
 /// Calls `GET /nifi-api/policies/{action}/{resource}`. Maps 404 →
@@ -39,7 +39,7 @@ pub async fn fetch_axis(
 }
 
 fn translate_response(
-    result: Result<nifi_rust_client::dynamic::types::AccessPolicyEntity, NifiError>,
+    result: Result<nifi_rust_client::types::AccessPolicyEntity, NifiError>,
     requested: &str,
 ) -> AxisOutcome {
     match result {
@@ -97,28 +97,18 @@ use crate::cluster::AccessAuditState;
 
 /// Folds an axis outcome into the cluster-wide `AccessAuditState`.
 ///
-/// Rules (see spec §Auth-Disabled Detection):
-/// - Any successful outcome → `Supported`.
-/// - From `Unknown`: an `Error` whose message contains "no authorizer"
-///   / "not configurable" (a 409) → `Unsupported`.
-/// - From `Unknown`: an `Error` whose message contains the canonical
-///   "Access is denied. Contact the system administrator" body
-///   (an unsecured-NiFi 403 with no real authorizer) → `Unsupported`.
-/// - Per-axis `Forbidden` (a real 403 from a configured authorizer
-///   where the *caller* lacks read on `/policies/...`) is NOT a
-///   global signal — leave the state alone.
-/// - All other transitions: state unchanged.
+/// - Any successful outcome means `Supported`.
+/// - HTTP 409 with NiFi's "not configured to internally manage users" message
+///   turns `Unknown` into `Unsupported`.
+/// - Everything else changes nothing. That includes `Forbidden`: there the
+///   user may not read the policies, but they exist.
 pub fn observe_audit_state(current: AccessAuditState, outcome: &AxisOutcome) -> AccessAuditState {
     match outcome {
         AxisOutcome::Direct { .. } | AxisOutcome::Inherited { .. } | AxisOutcome::None => {
             AccessAuditState::Supported
         }
         AxisOutcome::Error(body) if current == AccessAuditState::Unknown => {
-            let lower = body.to_lowercase();
-            if lower.contains("no authorizer")
-                || lower.contains("not configurable")
-                || lower.contains("access is denied. contact the system administrator")
-            {
+            if body.contains("not configured to internally manage") {
                 AccessAuditState::Unsupported
             } else {
                 current
@@ -236,7 +226,7 @@ pub async fn fetch_identity_grants(
 }
 
 fn grant_from_summary(
-    summary: nifi_rust_client::dynamic::types::AccessPolicySummaryEntity,
+    summary: nifi_rust_client::types::AccessPolicySummaryEntity,
 ) -> Option<IdentityGrant> {
     let component = summary.component?;
     let resource = component.resource?;
@@ -249,9 +239,7 @@ fn grant_from_summary(
     })
 }
 
-fn grant_from_entity(
-    entity: nifi_rust_client::dynamic::types::AccessPolicyEntity,
-) -> Option<IdentityGrant> {
+fn grant_from_entity(entity: nifi_rust_client::types::AccessPolicyEntity) -> Option<IdentityGrant> {
     let component = entity.component?;
     let resource = component.resource?;
     let action = component.action?;

@@ -11,13 +11,13 @@
 //! ControlRate starts FIRST so the tiny queue doesn't flood before the
 //! throttle is up.
 
-use nifi_rust_client::dynamic::DynamicClient;
+use nifi_rust_client::NifiClient;
 
 use crate::entities::{make_connection, make_processor, props};
 use crate::error::{Result, SeederError};
 use crate::fixture::common::{create_child_pg, create_processor, start_processor, wait_for_valid};
 
-pub async fn seed(client: &DynamicClient, parent_pg_id: &str) -> Result<()> {
+pub async fn seed(client: &NifiClient, parent_pg_id: &str) -> Result<()> {
     tracing::info!("seeding backpressure-pipeline");
 
     let pg_id = create_child_pg(client, parent_pg_id, "backpressure-pipeline").await?;

@@ -4,9 +4,9 @@
 //! degrades gracefully on narrow terminals by dropping elements from the
 //! tail, in this priority order:
 //!
-//! 1. `[context]` — always visible
-//! 2. `v<version>` — dropped first
-//! 3. `nodes N/M` — dropped second (but kept if context name has to be
+//! 1. `[context]`: always visible
+//! 2. `v<version>`: dropped first
+//! 3. `nodes N/M`: dropped second (but kept if context name has to be
 //!    truncated instead)
 //!
 //! Minimum renderable form is `[ctx] nodes N/M`.
@@ -20,11 +20,12 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::state::{AppState, ClusterSummary, ViewId};
 use crate::theme;
+use crate::widget::text::truncate_to_width;
 
 /// Build the right-aligned identity spans for a given budget in columns.
 /// Returns spans that together are at most `budget` display columns wide.
 ///
-/// The returned span list contains no leading padding — the caller is
+/// The returned span list contains no leading padding. The caller is
 /// responsible for right-aligning it inside the available area.
 pub fn build_identity_spans(
     context_name: &str,
@@ -82,28 +83,6 @@ fn nodes_style(cluster: &ClusterSummary) -> ratatui::style::Style {
         (Some(_), Some(_)) => theme::warning(),
         _ => theme::muted(),
     }
-}
-
-fn truncate_to_width(s: &str, max_cols: usize) -> String {
-    if s.width() <= max_cols {
-        return s.to_string();
-    }
-    if max_cols == 0 {
-        return String::new();
-    }
-    let budget = max_cols.saturating_sub(1);
-    let mut out = String::new();
-    let mut cols = 0;
-    for c in s.chars() {
-        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
-        if cols + w > budget {
-            break;
-        }
-        out.push(c);
-        cols += w;
-    }
-    out.push('\u{2026}');
-    out
 }
 
 const TAB_LABELS: &[&str] = &["Overview", "Bulletins", "Browser", "Events", "Tracer"];

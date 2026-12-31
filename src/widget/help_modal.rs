@@ -1,16 +1,11 @@
-//! Help modal — two-column layout.
+//! Help modal, two columns.
 //!
-//! Left column: general keybindings (Navigation, History, Tabs, App,
-//! Cross-tab). Same for every view. Rows are paired where possible so
-//! the column stays compact (e.g. `↑/↓` is one row, not two).
+//! Left: the keys that work in every view, with pairs such as `↑/↓` in one
+//! row. Right: the keys of the active tab and of its modals.
 //!
-//! Right column: verbs for the currently active tab. Generated from
-//! the tab's `Verb::all()` so it stays in sync with the dispatcher.
-//!
-//! Chord strings always come from `Verb::chord().display()` — the
-//! general section still derives its keys from the enum layer, it
-//! just collapses pairs into one row for brevity.
+//! Both come from the verb enums, so they match what the dispatcher does.
 
+use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -19,8 +14,10 @@ use ratatui::widgets::{Clear, Paragraph, Wrap};
 
 use crate::app::state::ViewId;
 use crate::input::{
-    AppAction, BrowserVerb, BulletinsVerb, ContentModalVerb, EventsVerb, FocusAction,
-    HistoryAction, TracerVerb, Verb,
+    AccessModalVerb, ActionHistoryModalVerb, AppAction, BrowserPeekVerb, BrowserQueueVerb,
+    BrowserVerb, BulletinsDetailModalVerb, BulletinsVerb, ContentModalVerb, EventsVerb,
+    EventsWatchVerb, FocusAction, HistoryAction, IdentityModalVerb, OverviewReportingTasksVerb,
+    OverviewVerb, ParameterContextModalVerb, TracerVerb, Verb, VersionControlModalVerb,
 };
 use crate::theme;
 
@@ -31,7 +28,7 @@ pub struct HelpSection {
     pub rows: Vec<(String, &'static str)>,
 }
 
-/// Mutable state for the Help modal — currently just the vertical
+/// Mutable state for the Help modal, currently just the vertical
 /// scroll offset shared by both columns. Carried inside `Modal::Help`
 /// so the dispatcher can mutate it on `↑/↓/PgUp/PgDn/Home/End`.
 #[derive(Debug, Default, Clone, Copy)]
@@ -104,7 +101,7 @@ pub fn general_sections() -> Vec<HelpSection> {
             title: "App",
             rows: vec![
                 (
-                    format!("{} / Ctrl+c", AppAction::Quit.chord().display()),
+                    format!("{} / Ctrl+c / Ctrl+q", AppAction::Quit.chord().display()),
                     "quit",
                 ),
                 (AppAction::Help.chord().display(), "this help"),
@@ -120,32 +117,80 @@ pub fn general_sections() -> Vec<HelpSection> {
             rows: vec![(AppAction::Goto.chord().display(), "goto related tab")],
         },
         HelpSection {
+            title: "Text input",
+            rows: vec![
+                ("Enter".to_string(), "apply"),
+                ("Esc".to_string(), "cancel"),
+                (
+                    pair(AppAction::Paste, AppAction::Cut),
+                    "paste / cut (not in modals)",
+                ),
+            ],
+        },
+        HelpSection {
             title: "Diagnostics",
             rows: vec![("F12".to_string(), "dump keymap + subscriber state to log")],
         },
     ]
 }
 
-/// The verbs sections for the active tab.
-///
-/// Returns an empty `Vec` for Overview (no view-local verbs). For
-/// the Tracer tab, when `content_modal_open` is `true`, an additional
-/// "Content viewer" section is appended after the base "Tracer" section
-/// so both sets are visible while the modal is up.
-pub fn tab_sections(active_view: ViewId, content_modal_open: bool) -> Vec<HelpSection> {
+/// The sections for the active tab: its own keys, then those of its modes and
+/// modals.
+pub fn tab_sections(active_view: ViewId) -> Vec<HelpSection> {
     match active_view {
-        ViewId::Overview => vec![],
-        ViewId::Bulletins => vec![section("Bulletins", BulletinsVerb::all())],
-        ViewId::Browser => vec![section("Browser", BrowserVerb::all())],
-        ViewId::Events => vec![section("Events", EventsVerb::all())],
-        ViewId::Tracer => {
-            let mut out = vec![section("Tracer", TracerVerb::all())];
-            if content_modal_open {
-                out.push(section("Content viewer", ContentModalVerb::all()));
-            }
-            out
+        ViewId::Overview => vec![
+            section("Overview", OverviewVerb::all()),
+            modal_section("Reporting tasks", OverviewReportingTasksVerb::all()),
+        ],
+        ViewId::Bulletins => vec![
+            section("Bulletins", BulletinsVerb::all()),
+            modal_section("Bulletin detail", BulletinsDetailModalVerb::all()),
+        ],
+        ViewId::Browser => vec![
+            section("Browser", BrowserVerb::all()),
+            modal_section("Queue listing", BrowserQueueVerb::all()),
+            modal_section("Flowfile peek", BrowserPeekVerb::all()),
+            modal_section("Version control", VersionControlModalVerb::all()),
+            modal_section("Parameter context", ParameterContextModalVerb::all()),
+            modal_section("Action history", ActionHistoryModalVerb::all()),
+            modal_section("Access", AccessModalVerb::all()),
+            modal_section("Identity", IdentityModalVerb::all()),
+        ],
+        ViewId::Events => {
+            let mut events = section("Events", EventsVerb::all());
+            events.rows.push((
+                EventsWatchVerb::EditPredicate.chord().display(),
+                "enter watch mode",
+            ));
+            vec![events, section("Events watch", EventsWatchVerb::all())]
         }
+        ViewId::Tracer => vec![
+            section("Tracer", TracerVerb::all()),
+            modal_section("Content viewer", ContentModalVerb::all()),
+        ],
     }
+}
+
+/// Like `section`, without the scroll keys that "Navigation" already lists.
+fn modal_section<V: Verb>(title: &'static str, variants: &[V]) -> HelpSection {
+    let own: Vec<V> = variants
+        .iter()
+        .copied()
+        .filter(|v| {
+            let chord = v.chord();
+            !(chord.mods.is_empty()
+                && matches!(
+                    chord.key,
+                    KeyCode::Up
+                        | KeyCode::Down
+                        | KeyCode::PageUp
+                        | KeyCode::PageDown
+                        | KeyCode::Home
+                        | KeyCode::End
+                ))
+        })
+        .collect();
+    section(title, &own)
 }
 
 fn section<V: Verb>(title: &'static str, variants: &[V]) -> HelpSection {
@@ -181,10 +226,10 @@ fn push_section_lines(lines: &mut Vec<Line<'static>>, sections: &[HelpSection]) 
     }
 }
 
-/// Maximum modal width — wider than this wastes horizontal space on
+/// Maximum modal width, wider than this wastes horizontal space on
 /// chord/label columns that don't need it.
 const MAX_WIDTH: u16 = 80;
-/// Minimum interior height — below this the help modal is unhelpful;
+/// Minimum interior height, below this the help modal is unhelpful;
 /// the parent caller can choose to skip rendering, but we still degrade
 /// gracefully via `render_too_small`.
 const MIN_INNER_HEIGHT: u16 = 6;
@@ -209,43 +254,19 @@ fn count_section_rows(sections: &[HelpSection]) -> u16 {
 /// The modal grows to fit content up to `MAX_WIDTH` × `area.height-4`,
 /// then scrolls. Two columns split 50/50; the scroll offset on `state`
 /// is shared between both columns. The bottom row of the modal carries
-/// a hint strip ("↑↓ scroll · Esc close") only when content overflows.
-///
-/// `content_modal_open` controls whether the "Content viewer" section
-/// is appended when the Tracer tab is active.
-pub fn render(
-    frame: &mut Frame,
-    area: Rect,
-    active_view: ViewId,
-    content_modal_open: bool,
-    state: &mut HelpState,
-) {
+/// a scroll hint only when content overflows.
+pub fn render(frame: &mut Frame, area: Rect, active_view: ViewId, state: &mut HelpState) {
     // Build content first so we can size the modal to fit.
     let general = general_sections();
-    let tab_secs = tab_sections(active_view, content_modal_open);
+    let tab_secs = tab_sections(active_view);
 
     let mut left_lines: Vec<Line<'static>> = Vec::new();
     push_section_lines(&mut left_lines, &general);
 
     let mut right_lines: Vec<Line<'static>> = Vec::new();
-    if tab_secs.is_empty() {
-        right_lines.push(Line::from(Span::styled(
-            "Overview".to_string(),
-            theme::accent().add_modifier(Modifier::BOLD),
-        )));
-        right_lines.push(Line::from(Span::styled(
-            "  (no view-local keybindings)".to_string(),
-            theme::muted(),
-        )));
-    } else {
-        push_section_lines(&mut right_lines, &tab_secs);
-    }
+    push_section_lines(&mut right_lines, &tab_secs);
 
-    let content_rows = count_section_rows(&general).max(if tab_secs.is_empty() {
-        2
-    } else {
-        count_section_rows(&tab_secs)
-    });
+    let content_rows = count_section_rows(&general).max(count_section_rows(&tab_secs));
 
     // Modal sizing: cap by terminal area, leaving a 2-row gutter top/bottom.
     let max_modal_h = area.height.saturating_sub(4).max(MIN_INNER_HEIGHT + 2);
@@ -309,17 +330,11 @@ pub fn render(
 /// Coarse ceiling for the dispatcher to clamp scroll against without
 /// needing the rendered area. Every frame, `render` saturates `scroll`
 /// against the *true* max for the current terminal size, so the user
-/// never sees a value above that — but the in-state value can briefly
+/// never sees a value above that, but the in-state value can briefly
 /// exceed it between key press and next render. This ceiling keeps the
 /// in-state value bounded so Up/PgUp aren't slow to climb back.
 pub fn estimate_max_scroll(general: &[HelpSection], tab_secs: &[HelpSection]) -> u16 {
-    let general_rows = count_section_rows(general);
-    let tab_rows = if tab_secs.is_empty() {
-        2
-    } else {
-        count_section_rows(tab_secs)
-    };
-    general_rows.max(tab_rows)
+    count_section_rows(general).max(count_section_rows(tab_secs))
 }
 
 #[cfg(test)]
@@ -327,21 +342,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn general_sections_are_stable_across_views() {
-        // General column doesn't depend on active view.
-        let a = general_sections();
-        let b = general_sections();
-        assert_eq!(a.len(), b.len());
-        for (sa, sb) in a.iter().zip(b.iter()) {
-            assert_eq!(sa.title, sb.title);
-            assert_eq!(sa.rows.len(), sb.rows.len());
-        }
-    }
-
-    #[test]
-    fn general_sections_have_six_titles() {
-        let s = general_sections();
-        let titles: Vec<_> = s.iter().map(|s| s.title).collect();
+    fn general_sections_have_the_expected_titles() {
+        let titles: Vec<_> = general_sections().iter().map(|s| s.title).collect();
         assert_eq!(
             titles,
             vec![
@@ -350,6 +352,7 @@ mod tests {
                 "Tabs",
                 "App",
                 "Cross-tab",
+                "Text input",
                 "Diagnostics",
             ]
         );
@@ -379,30 +382,37 @@ mod tests {
     }
 
     #[test]
-    fn tab_sections_adapts_to_view() {
-        assert!(tab_sections(ViewId::Overview, false).is_empty());
-        assert_eq!(tab_sections(ViewId::Bulletins, false)[0].title, "Bulletins");
-        assert_eq!(tab_sections(ViewId::Browser, false)[0].title, "Browser");
-        assert_eq!(tab_sections(ViewId::Events, false)[0].title, "Events");
-        assert_eq!(tab_sections(ViewId::Tracer, false)[0].title, "Tracer");
+    fn tab_sections_list_the_tab_and_its_modals() {
+        let titles =
+            |view| -> Vec<&'static str> { tab_sections(view).iter().map(|s| s.title).collect() };
+        assert_eq!(titles(ViewId::Overview), ["Overview", "Reporting tasks"]);
+        assert_eq!(titles(ViewId::Bulletins), ["Bulletins", "Bulletin detail"]);
+        assert_eq!(
+            titles(ViewId::Browser),
+            [
+                "Browser",
+                "Queue listing",
+                "Flowfile peek",
+                "Version control",
+                "Parameter context",
+                "Action history",
+                "Access",
+                "Identity",
+            ]
+        );
+        assert_eq!(titles(ViewId::Events), ["Events", "Events watch"]);
+        assert_eq!(titles(ViewId::Tracer), ["Tracer", "Content viewer"]);
     }
 
     #[test]
-    fn content_modal_open_adds_content_viewer_section_for_tracer() {
-        let secs = tab_sections(ViewId::Tracer, true);
-        assert_eq!(secs.len(), 2);
-        assert_eq!(secs[0].title, "Tracer");
-        assert_eq!(secs[1].title, "Content viewer");
-        assert_eq!(secs[1].rows.len(), ContentModalVerb::all().len());
-    }
-
-    #[test]
-    fn content_modal_open_does_not_add_section_for_other_views() {
-        // content_modal_open=true is ignored when not on Tracer tab.
-        assert!(tab_sections(ViewId::Overview, true).is_empty());
-        assert_eq!(tab_sections(ViewId::Bulletins, true).len(), 1);
-        assert_eq!(tab_sections(ViewId::Browser, true).len(), 1);
-        assert_eq!(tab_sections(ViewId::Events, true).len(), 1);
+    fn modal_sections_leave_out_scroll_keys_only() {
+        let sections = tab_sections(ViewId::Tracer);
+        let keys: Vec<&str> = sections[1].rows.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys.len(), ContentModalVerb::all().len());
+        assert!(keys.contains(&"Ctrl+↓"), "{keys:?}");
+        let access = &tab_sections(ViewId::Browser)[6];
+        assert!(access.rows.iter().all(|(k, _)| k != "↑" && k != "PgUp"));
+        assert!(access.rows.iter().any(|(k, _)| k == "Enter"));
     }
 
     #[test]
@@ -451,10 +461,10 @@ mod tests {
         let backend = TestBackend::new(80, 12);
         let mut term = Terminal::new(backend).unwrap();
         let mut hs = HelpState { scroll: 999 };
-        term.draw(|f| render(f, f.area(), ViewId::Browser, false, &mut hs))
+        term.draw(|f| render(f, f.area(), ViewId::Browser, &mut hs))
             .unwrap();
         // After render, scroll is clamped to whatever max fits the
-        // 12-row terminal — definitely below 999.
+        // 12-row terminal, definitely below 999.
         assert!(
             hs.scroll < 999,
             "render must clamp scroll, got {}",
@@ -470,7 +480,7 @@ mod tests {
         let backend = TestBackend::new(80, 60);
         let mut term = Terminal::new(backend).unwrap();
         let mut hs = HelpState { scroll: 0 };
-        term.draw(|f| render(f, f.area(), ViewId::Overview, false, &mut hs))
+        term.draw(|f| render(f, f.area(), ViewId::Overview, &mut hs))
             .unwrap();
         assert_eq!(hs.scroll, 0);
     }
@@ -487,21 +497,12 @@ mod tests {
 
     #[test]
     fn tab_section_row_counts_match_verb_counts() {
-        assert_eq!(
-            tab_sections(ViewId::Bulletins, false)[0].rows.len(),
-            BulletinsVerb::all().len()
-        );
-        assert_eq!(
-            tab_sections(ViewId::Browser, false)[0].rows.len(),
-            BrowserVerb::all().len()
-        );
-        assert_eq!(
-            tab_sections(ViewId::Events, false)[0].rows.len(),
-            EventsVerb::all().len()
-        );
-        assert_eq!(
-            tab_sections(ViewId::Tracer, false)[0].rows.len(),
-            TracerVerb::all().len()
-        );
+        let rows = |view| tab_sections(view)[0].rows.len();
+        assert_eq!(rows(ViewId::Overview), OverviewVerb::all().len());
+        assert_eq!(rows(ViewId::Bulletins), BulletinsVerb::all().len());
+        assert_eq!(rows(ViewId::Browser), BrowserVerb::all().len());
+        // One extra row for `w`.
+        assert_eq!(rows(ViewId::Events), EventsVerb::all().len() + 1);
+        assert_eq!(rows(ViewId::Tracer), TracerVerb::all().len());
     }
 }

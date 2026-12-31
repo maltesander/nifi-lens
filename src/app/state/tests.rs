@@ -1,7 +1,5 @@
 use super::*;
-use crate::config::{
-    AuthConfig, Context, PasswordAuthConfig, PasswordCredentials, VersionStrategy,
-};
+use crate::config::{AuthConfig, Context, PasswordAuthConfig, PasswordCredentials};
 
 pub(super) fn fresh_state() -> AppState {
     let c = tiny_config();
@@ -32,10 +30,10 @@ pub(super) fn tiny_config() -> Config {
                         password: "x".into(),
                     },
                 }),
-                version_strategy: VersionStrategy::Strict,
                 insecure_tls: false,
                 ca_cert_path: None,
                 proxied_entities_chain: None,
+                version_strategy: None,
                 proxy_url: None,
                 http_proxy_url: None,
                 https_proxy_url: None,
@@ -49,10 +47,10 @@ pub(super) fn tiny_config() -> Config {
                         password: "y".into(),
                     },
                 }),
-                version_strategy: VersionStrategy::Strict,
                 insecure_tls: false,
                 ca_cert_path: None,
                 proxied_entities_chain: None,
+                version_strategy: None,
                 proxy_url: None,
                 http_proxy_url: None,
                 https_proxy_url: None,
@@ -196,7 +194,7 @@ fn help_modal_toggles() {
 
 #[test]
 fn help_modal_arrow_keys_scroll() {
-    // Open Help on Browser tab — its verb list overflows the
+    // Open Help on Browser tab, its verb list overflows the
     // estimate ceiling on every reasonable terminal size, so Down
     // should advance scroll.
     let mut s = fresh_state();
@@ -245,7 +243,7 @@ fn esc_closes_modal() {
 fn esc_dismisses_the_status_banner_at_top_level() {
     let mut s = fresh_state();
     let c = tiny_config();
-    // Seed a banner — any severity works.
+    // Seed a banner, any severity works.
     s.status.banner = Some(Banner {
         severity: BannerSeverity::Warning,
         message: "nodewise diagnostics unavailable".into(),
@@ -389,6 +387,7 @@ fn context_switched_clears_events_results() {
     let c = tiny_config();
     s.events.events.push(ProvenanceEventSummary {
         event_id: 1,
+        cluster_node_id: None,
         event_time_iso: "2026-04-17T00:00:00Z".into(),
         event_type: "DROP".into(),
         component_id: "cid".into(),
@@ -483,24 +482,10 @@ fn cross_link_open_in_browser_pushes_history() {
     s.current_tab = ViewId::Bulletins;
     let outcome = Ok(IntentOutcome::OpenInBrowserTarget {
         component_id: "gen".into(),
-        group_id: crate::client::ROOT_GROUP_ID.into(),
     });
     update(&mut s, AppEvent::IntentOutcome(outcome), &c);
     assert!(s.history.can_go_back(), "back stack should have an entry");
     assert_eq!(s.current_tab, ViewId::Browser);
-}
-
-#[test]
-fn cross_link_tracer_landing_pushes_history() {
-    let mut s = fresh_state();
-    let c = tiny_config();
-    s.current_tab = ViewId::Browser;
-    let outcome = Ok(IntentOutcome::TracerLandingOn {
-        component_id: "some-comp".into(),
-    });
-    update(&mut s, AppEvent::IntentOutcome(outcome), &c);
-    assert!(s.history.can_go_back(), "back stack should have an entry");
-    assert_eq!(s.current_tab, ViewId::Tracer);
 }
 
 #[test]
@@ -592,7 +577,7 @@ fn left_bracket_noop_when_history_empty() {
     let c = tiny_config();
     s.current_tab = ViewId::Browser;
     update(&mut s, key(KeyCode::Char('['), KeyModifiers::NONE), &c);
-    // Tab unchanged — no history.
+    // Tab unchanged, no history.
     assert_eq!(s.current_tab, ViewId::Browser);
 }
 
@@ -605,8 +590,7 @@ fn new_state_has_empty_cluster_summary() {
 
 #[test]
 fn fuzzy_find_modal_f_key_is_captured_as_query_character() {
-    // Regression: the FuzzyFind close arm used to include Char('f') which
-    // ate every search starting with `f`. Only Esc closes the modal now.
+    // Only Esc closes the modal, `f` is part of the query.
     let mut s = fresh_state();
     let c = tiny_config();
     s.current_tab = ViewId::Browser;
@@ -618,7 +602,7 @@ fn fuzzy_find_modal_f_key_is_captured_as_query_character() {
         matches!(s.modal, Some(Modal::FuzzyFind(_))),
         "Shift+F should open the FuzzyFind modal"
     );
-    // Type 'f' again — this should append to the query, NOT close the modal.
+    // Type 'f' again. This should append to the query, NOT close the modal.
     update(&mut s, key(KeyCode::Char('f'), KeyModifiers::NONE), &c);
     assert!(
         matches!(s.modal, Some(Modal::FuzzyFind(_))),
@@ -658,8 +642,8 @@ fn severity_filter_hints_are_hidden_from_status_bar() {
     let mut s = fresh_state();
     s.current_tab = ViewId::Bulletins;
     let hints = collect_hints(&s);
-    // The three 1/2/3 hints must not appear in the status-bar strip —
-    // they're surfaced by the [E n] [W n] [I n] chips one row above.
+    // The three 1/2/3 hints must not appear in the status-bar strip.
+    // They're surfaced by the [E n] [W n] [I n] chips one row above.
     assert!(
         !hints.iter().any(|h| h.key == "1"),
         "key '1' must not be in status bar; got {:?}",
@@ -680,8 +664,7 @@ fn severity_filter_hints_are_hidden_from_status_bar() {
 #[test]
 fn capital_k_with_shift_opens_context_switcher() {
     // ContextSwitcher is bound to Shift+K via the central
-    // InputEvent::App(ContextSwitcher) dispatch. The legacy loose match
-    // for K-without-SHIFT is no longer supported.
+    // InputEvent::App(ContextSwitcher) dispatch.
     let mut s = fresh_state();
     let c = tiny_config();
     update(&mut s, key(KeyCode::Char('K'), KeyModifiers::SHIFT), &c);
@@ -773,10 +756,8 @@ fn sysdiag_redraw_populates_cluster_summary() {
     assert_eq!(s.cluster_summary.connected_nodes, None);
     assert_eq!(s.cluster_summary.total_nodes, None);
 
-    // Seed the cluster snapshot and invoke `redraw_sysdiag`
-    // directly. The main-loop `ClusterChanged` arm
-    // (`src/app/mod.rs`) routes to this reducer; the reducer test
-    // is the canonical coverage for the projection logic.
+    // Seed the snapshot and call the reducer, as the main loop does for a
+    // cluster update.
     s.cluster.snapshot.system_diagnostics = EndpointState::Ready {
         data: build_test_sysdiag_with_two_nodes(),
         meta: FetchMeta {
@@ -946,7 +927,7 @@ fn g_from_bulletins_opens_goto_menu_then_enter_gotos_to_browser() {
     s.current_tab = ViewId::Bulletins;
     seed_one_bulletin(&mut s);
 
-    // Press `g` — maps to AppAction::Goto; with Browser + Events cross-links
+    // Press `g`, maps to AppAction::Goto; with Browser + Events cross-links
     // available, a GotoMenu modal opens (no intent emitted yet).
     let r1 = update(
         &mut s,
@@ -959,7 +940,7 @@ fn g_from_bulletins_opens_goto_menu_then_enter_gotos_to_browser() {
     assert!(r1.intent.is_none());
     assert!(matches!(s.modal, Some(Modal::GotoMenu(_))));
 
-    // Press Enter — selects index 0 = Browser (the first cross-link).
+    // Press Enter, selects index 0 = Browser (the first cross-link).
     let r2 = update(
         &mut s,
         AppEvent::Input(Event::Key(KeyEvent::new(
@@ -975,9 +956,7 @@ fn g_from_bulletins_opens_goto_menu_then_enter_gotos_to_browser() {
 }
 
 #[test]
-fn handle_verb_toggles_error_filter_after_port() {
-    // After the Bulletins port, handle_verb dispatches directly —
-    // ToggleSeverity(Error) flips show_error immediately.
+fn handle_verb_toggles_error_filter() {
     use crate::input::{Severity, ViewVerb};
 
     let mut s = fresh_state();
@@ -1203,7 +1182,7 @@ fn g_from_bulletins_no_selection_is_noop() {
 #[test]
 fn bulletins_jump_resolves_rpg_source_id() {
     // Regression: a bulletin whose source_id is an RPG UUID must produce
-    // OpenInBrowser carrying that UUID — the bulletins → browser path has
+    // OpenInBrowser carrying that UUID. The bulletins → browser path has
     // no kind filter so it passes through for every component kind.
     use crate::client::{
         BulletinSnapshot, NodeKind, NodeStatusSummary, RawNode, RecursiveSnapshot,
@@ -1442,6 +1421,7 @@ mod goto_subject_tests {
     fn stock_event() -> crate::client::ProvenanceEventSummary {
         crate::client::ProvenanceEventSummary {
             event_id: 7,
+            cluster_node_id: None,
             event_time_iso: "2026-04-17T00:00:00Z".into(),
             event_type: "DROP".into(),
             component_id: "cid".into(),
@@ -1512,49 +1492,7 @@ mod goto_subject_tests {
 }
 
 #[cfg(test)]
-mod pending_intent_tests {
-    #[test]
-    fn spawn_action_history_modal_fetch_intent_destructures() {
-        use crate::app::state::PendingIntent;
-        use std::sync::Arc;
-        use tokio::sync::Notify;
-        let signal = Arc::new(Notify::new());
-        let intent = PendingIntent::SpawnActionHistoryModalFetch {
-            source_id: "proc-1".into(),
-            fetch_signal: signal.clone(),
-        };
-        match intent {
-            PendingIntent::SpawnActionHistoryModalFetch {
-                source_id,
-                fetch_signal,
-            } => {
-                assert_eq!(source_id, "proc-1");
-                assert!(Arc::ptr_eq(&fetch_signal, &signal));
-            }
-            _ => panic!("wrong variant"),
-        }
-    }
-
-    #[test]
-    fn spawn_sparkline_fetch_loop_intent_destructures() {
-        use crate::app::state::PendingIntent;
-        use crate::client::history::ComponentKind;
-        use std::time::Duration;
-        let intent = PendingIntent::SpawnSparklineFetchLoop {
-            kind: ComponentKind::Processor,
-            id: "p-1".into(),
-            cadence: Duration::from_secs(30),
-        };
-        match intent {
-            PendingIntent::SpawnSparklineFetchLoop { kind, id, cadence } => {
-                assert!(matches!(kind, ComponentKind::Processor));
-                assert_eq!(id, "p-1");
-                assert_eq!(cadence, Duration::from_secs(30));
-            }
-            _ => panic!("wrong variant"),
-        }
-    }
-}
+mod pending_intent_tests {}
 
 #[cfg(test)]
 mod queue_listing_reducer_tests {
@@ -1656,16 +1594,11 @@ mod queue_listing_reducer_tests {
 
     #[test]
     fn refresh_queue_listing_drops_listing_on_non_connection() {
-        use crate::app::state::PendingIntent;
-
         let mut state = state_with_processor_selected();
         // Pre-existing listing state (e.g. from a prior Connection selection).
         state.browser.queue_listing = Some(QueueListingState::pending("q1".into(), "Q1".into()));
         let intent = state.refresh_queue_listing_for_selection();
-        assert!(
-            matches!(intent, Some(PendingIntent::DropQueueListing)),
-            "expected DropQueueListing when moving to non-Connection"
-        );
+        assert!(intent.is_none());
         assert!(
             state.browser.queue_listing.is_none(),
             "queue_listing must be cleared on non-Connection selection"
@@ -1683,6 +1616,28 @@ mod queue_listing_reducer_tests {
         assert!(
             second.is_none(),
             "repeat call with same Connection must not re-emit intent"
+        );
+    }
+
+    #[test]
+    fn queue_seen_empty_is_listed_once_it_fills() {
+        use crate::client::NodeStatusSummary;
+        let mut state = state_with_connection_selected(0);
+        assert!(state.refresh_queue_listing_for_selection().is_none());
+        assert!(state.refresh_queue_listing_for_selection().is_none());
+        if let NodeStatusSummary::Connection {
+            flow_files_queued, ..
+        } = &mut state.browser.nodes[0].status_summary
+        {
+            *flow_files_queued = 4;
+        }
+        assert!(matches!(
+            state.refresh_queue_listing_for_selection(),
+            Some(PendingIntent::SpawnQueueListingFetch { .. })
+        ));
+        assert!(
+            state.refresh_queue_listing_for_selection().is_none(),
+            "only one fetch"
         );
     }
 
@@ -2040,7 +1995,7 @@ mod queue_listing_reducer_tests {
         // Listing focus is entered via FocusAction::NextPane wrapping
         // past the last detail section (see browser/mod.rs). The
         // FocusListing verb is then dispatched by the keymap's
-        // listing-focus shadow gate to drop focus back to the tree —
+        // listing-focus shadow gate to drop focus back to the tree,
         // continuing the rotation Endpoints → Listing → Tree.
         let mut state = fresh_state();
         let mut listing = QueueListingState::pending("q1".into(), "Q1".into());
@@ -2394,4 +2349,335 @@ mod queue_listing_reducer_tests {
         let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
         assert_eq!(parsed["filename"], "a.txt");
     }
+}
+
+// -----------------------------------------------------------------------
+// Text input: literal characters, paste and cut
+// -----------------------------------------------------------------------
+
+fn type_str(s: &mut AppState, c: &Config, text: &str) {
+    for ch in text.chars() {
+        update(s, key(KeyCode::Char(ch), KeyModifiers::NONE), c);
+    }
+}
+
+#[test]
+fn q_is_typed_into_the_fuzzy_find_query() {
+    let mut s = fresh_state();
+    let c = tiny_config();
+    s.flow_index = Some(crate::view::browser::state::FlowIndex { entries: vec![] });
+    update(&mut s, key(KeyCode::Char('F'), KeyModifiers::SHIFT), &c);
+    type_str(&mut s, &c, "sql-q");
+    assert!(!s.should_quit);
+    let Some(Modal::FuzzyFind(fs)) = &s.modal else {
+        panic!("fuzzy find must stay open")
+    };
+    assert_eq!(fs.query, "sql-q");
+}
+
+#[test]
+fn q_is_typed_into_the_save_path() {
+    use crate::widget::save_modal::SaveEventContentState;
+    let mut s = fresh_state();
+    let c = tiny_config();
+    let mut save = SaveEventContentState::new(1, crate::client::ContentSide::Input);
+    save.path.clear();
+    s.modal = Some(Modal::SaveEventContent(save));
+    type_str(&mut s, &c, "/tmp/q");
+    assert!(!s.should_quit);
+    let Some(Modal::SaveEventContent(save)) = &s.modal else {
+        panic!("save dialog must stay open")
+    };
+    assert_eq!(save.path, "/tmp/q");
+}
+
+#[test]
+fn ctrl_c_quits_from_the_fuzzy_find_modal() {
+    let mut s = fresh_state();
+    let c = tiny_config();
+    s.modal = Some(Modal::FuzzyFind(
+        crate::widget::fuzzy_find::FuzzyFindState::new(),
+    ));
+    update(&mut s, key(KeyCode::Char('c'), KeyModifiers::CONTROL), &c);
+    assert!(s.should_quit);
+}
+
+/// The text inputs that support paste and cut, each opened on `s`.
+fn open_input(s: &mut AppState, c: &Config, which: &str) {
+    match which {
+        "bulletins" => {
+            s.current_tab = ViewId::Bulletins;
+            update(s, key(KeyCode::Char('/'), KeyModifiers::NONE), c);
+        }
+        "events" => {
+            s.current_tab = ViewId::Events;
+            update(s, key(KeyCode::Char('S'), KeyModifiers::SHIFT), c);
+        }
+        "watch" => {
+            s.current_tab = ViewId::Events;
+            update(s, key(KeyCode::Char('w'), KeyModifiers::NONE), c);
+        }
+        "tracer" => s.current_tab = ViewId::Tracer,
+        other => panic!("unknown input {other}"),
+    }
+}
+
+fn input_value(s: &AppState, which: &str) -> String {
+    match which {
+        "bulletins" => s.bulletins.text_input_value().unwrap_or_default().into(),
+        "events" => s.events.filters.source.clone(),
+        "watch" => s.events.watch().unwrap().predicate_input.clone(),
+        "tracer" => crate::view::tracer::state::entry_value(&s.tracer).into(),
+        other => panic!("unknown input {other}"),
+    }
+}
+
+const INPUTS: [&str; 4] = ["bulletins", "events", "watch", "tracer"];
+
+#[test]
+fn v_and_x_are_typed_literally_in_every_text_input() {
+    for which in INPUTS {
+        let mut s = fresh_state();
+        let c = tiny_config();
+        crate::test_support::fake_clipboard(&mut s, "PASTED", false);
+        open_input(&mut s, &c, which);
+        type_str(&mut s, &c, "avxb");
+        assert_eq!(input_value(&s, which), "avxb", "{which}");
+    }
+}
+
+#[test]
+fn ctrl_v_pastes_without_control_characters() {
+    for which in INPUTS {
+        let mut s = fresh_state();
+        let c = tiny_config();
+        crate::test_support::fake_clipboard(&mut s, "pasted\n", false);
+        open_input(&mut s, &c, which);
+        update(&mut s, key(KeyCode::Char('v'), KeyModifiers::CONTROL), &c);
+        assert_eq!(input_value(&s, which), "pasted", "{which}");
+    }
+}
+
+#[test]
+fn ctrl_x_moves_the_text_to_the_clipboard() {
+    for which in INPUTS {
+        let mut s = fresh_state();
+        let c = tiny_config();
+        crate::test_support::fake_clipboard(&mut s, "", false);
+        open_input(&mut s, &c, which);
+        type_str(&mut s, &c, "abc");
+        update(&mut s, key(KeyCode::Char('x'), KeyModifiers::CONTROL), &c);
+        assert_eq!(
+            crate::test_support::fake_clipboard_text(&s),
+            Some("abc"),
+            "{which}"
+        );
+        assert_eq!(input_value(&s, which), "", "{which}");
+    }
+}
+
+#[test]
+fn ctrl_x_keeps_the_text_when_the_clipboard_fails() {
+    for which in INPUTS {
+        let mut s = fresh_state();
+        let c = tiny_config();
+        crate::test_support::fake_clipboard(&mut s, "", true);
+        open_input(&mut s, &c, which);
+        type_str(&mut s, &c, "abc");
+        update(&mut s, key(KeyCode::Char('x'), KeyModifiers::CONTROL), &c);
+        assert_eq!(input_value(&s, which), "abc", "{which}");
+        assert!(s.text_input_is_active(), "{which} must stay in edit mode");
+        assert_eq!(
+            s.status.banner.as_ref().map(|b| b.severity),
+            Some(BannerSeverity::Warning),
+            "{which}"
+        );
+    }
+}
+
+#[test]
+fn key_release_events_are_ignored() {
+    use crossterm::event::KeyEventKind;
+    let mut s = fresh_state();
+    let c = tiny_config();
+    let mut release = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE);
+    release.kind = KeyEventKind::Release;
+    update(&mut s, AppEvent::Input(Event::Key(release)), &c);
+    assert!(!s.should_quit);
+}
+
+#[test]
+fn shift_reported_with_a_symbol_key_still_matches_its_chord() {
+    // Some terminals report `?` as Shift plus `?`.
+    let mut s = fresh_state();
+    let c = tiny_config();
+    update(&mut s, key(KeyCode::Char('?'), KeyModifiers::SHIFT), &c);
+    assert!(matches!(s.modal, Some(Modal::Help(_))));
+}
+
+#[test]
+fn copy_banner_shows_a_short_single_line_preview() {
+    let mut s = fresh_state();
+    crate::test_support::fake_clipboard(&mut s, "", false);
+    let text = format!("line one\nline two {}", "x".repeat(200));
+    clipboard_copy(&mut s, &text);
+    assert_eq!(
+        crate::test_support::fake_clipboard_text(&s),
+        Some(text.as_str())
+    );
+    let msg = &s.status.banner.as_ref().unwrap().message;
+    assert!(!msg.contains('\n'), "{msg:?}");
+    assert!(msg.chars().count() < 60, "{msg:?}");
+}
+
+// -----------------------------------------------------------------------
+// Context switch
+// -----------------------------------------------------------------------
+
+#[test]
+fn esc_hides_the_context_switcher_while_connecting() {
+    let mut s = fresh_state();
+    let c = tiny_config();
+    update(&mut s, key(KeyCode::Char('K'), KeyModifiers::SHIFT), &c);
+    update(&mut s, key(KeyCode::Down, KeyModifiers::NONE), &c);
+    update(&mut s, key(KeyCode::Enter, KeyModifiers::NONE), &c);
+    update(&mut s, key(KeyCode::Esc, KeyModifiers::NONE), &c);
+    assert!(s.modal.is_none());
+
+    // Reopened, it shows the switch in progress and starts no second one.
+    update(&mut s, key(KeyCode::Char('K'), KeyModifiers::SHIFT), &c);
+    let r = update(&mut s, key(KeyCode::Enter, KeyModifiers::NONE), &c);
+    assert!(r.intent.is_none());
+    let Some(Modal::ContextSwitcher(cs)) = &s.modal else {
+        panic!("switcher must be open")
+    };
+    assert!(cs.entries.iter().any(|e| e.name == "prod" && e.connecting));
+}
+
+#[test]
+fn an_unrelated_error_does_not_close_the_context_switcher() {
+    let mut s = fresh_state();
+    let c = tiny_config();
+    update(&mut s, key(KeyCode::Char('K'), KeyModifiers::SHIFT), &c);
+    update(
+        &mut s,
+        AppEvent::IntentOutcome(Err(NifiLensError::WritesNotImplemented)),
+        &c,
+    );
+    assert!(matches!(s.modal, Some(Modal::ContextSwitcher(_))));
+}
+
+#[test]
+fn a_failed_context_switch_closes_the_switcher_and_allows_a_retry() {
+    let mut s = fresh_state();
+    let c = tiny_config();
+    update(&mut s, key(KeyCode::Char('K'), KeyModifiers::SHIFT), &c);
+    update(&mut s, key(KeyCode::Enter, KeyModifiers::NONE), &c);
+    update(
+        &mut s,
+        AppEvent::ContextSwitchFinished(Err(NifiLensError::WritesNotImplemented)),
+        &c,
+    );
+    assert!(s.modal.is_none());
+    assert!(s.context_switch_target.is_none());
+    assert!(s.status.banner.is_some());
+}
+
+// -----------------------------------------------------------------------
+// Cross-link history
+// -----------------------------------------------------------------------
+
+#[test]
+fn cross_links_to_events_bulletins_and_tracer_can_be_undone() {
+    let c = tiny_config();
+    let outcomes = [
+        IntentOutcome::EventsLandingOn {
+            component_id: "p1".into(),
+        },
+        IntentOutcome::BulletinsLandingOn {
+            source_id: "p1".into(),
+        },
+        IntentOutcome::OpenParameterContextModalTarget {
+            pg_id: "pg".into(),
+            preselect: None,
+        },
+    ];
+    for outcome in outcomes {
+        let name = format!("{outcome:?}");
+        let mut s = fresh_state();
+        s.current_tab = ViewId::Overview;
+        update(&mut s, AppEvent::IntentOutcome(Ok(outcome)), &c);
+        assert_ne!(s.current_tab, ViewId::Overview, "{name}");
+        // Esc closes the modal that one of the links opens.
+        update(&mut s, key(KeyCode::Esc, KeyModifiers::NONE), &c);
+        update(&mut s, key(KeyCode::Left, KeyModifiers::SHIFT), &c);
+        assert_eq!(s.current_tab, ViewId::Overview, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn tracing_a_flowfile_from_another_tab_can_be_undone() {
+    let c = tiny_config();
+    let landing = || {
+        AppEvent::IntentOutcome(Ok(IntentOutcome::TracerLineageStarted {
+            uuid: "u".into(),
+            abort: tokio::spawn(async {}).abort_handle(),
+        }))
+    };
+    let mut s = fresh_state();
+    s.current_tab = ViewId::Events;
+    update(&mut s, landing(), &c);
+    assert_eq!(s.current_tab, ViewId::Tracer);
+    assert!(s.history.can_go_back());
+
+    // Submitting a UUID on the Tracer tab itself is not a jump.
+    let mut s = fresh_state();
+    s.current_tab = ViewId::Tracer;
+    update(&mut s, landing(), &c);
+    assert!(!s.history.can_go_back());
+}
+
+#[test]
+fn parameter_context_cross_link_from_overview_opens_on_browser() {
+    use crate::cluster::snapshot::{
+        EndpointState, FetchMeta, ParameterContextBindingsMap, ParameterContextRef,
+    };
+    let mut s = fresh_state();
+    let c = tiny_config();
+    let mut map = ParameterContextBindingsMap::default();
+    map.by_pg_id.insert(
+        "root-uuid".into(),
+        Some(ParameterContextRef {
+            id: "ctx-1".into(),
+            name: "platform".into(),
+        }),
+    );
+    s.cluster.snapshot.parameter_context_bindings = EndpointState::Ready {
+        data: map,
+        meta: FetchMeta {
+            fetched_at: std::time::Instant::now(),
+            fetch_duration: crate::test_support::default_fetch_duration(),
+            next_interval: std::time::Duration::from_secs(10),
+        },
+    };
+    s.current_tab = ViewId::Overview;
+    let r = update(
+        &mut s,
+        AppEvent::IntentOutcome(Ok(IntentOutcome::OpenParameterContextModalTarget {
+            pg_id: "root-uuid".into(),
+            preselect: None,
+        })),
+        &c,
+    );
+    assert_eq!(s.current_tab, ViewId::Browser);
+    assert!(s.browser.parameter_modal.is_some());
+    assert!(
+        matches!(
+            r.intent,
+            Some(PendingIntent::SpawnParameterContextModalFetch { ref bound_context_id, .. })
+                if bound_context_id == "ctx-1"
+        ),
+        "{:?}",
+        r.intent
+    );
 }

@@ -1,6 +1,6 @@
 //! Horizontal chip row shared by the Events and Bulletins filter
 //! bars. Tab-specific second rows (status, hints, text-input
-//! prompt) stay in their respective render modules — this widget
+//! prompt) stay in their respective render modules. This widget
 //! renders the chip row only.
 
 use ratatui::prelude::*;

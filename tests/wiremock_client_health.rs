@@ -1,7 +1,7 @@
 //! Wiremock tests: Health client wrappers (system diagnostics).
 
 use nifi_lens::client::{NifiClient, SystemDiagSnapshot};
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -33,7 +33,6 @@ fn ctx(url: String) -> ResolvedContext {
             username: "admin".into(),
             password: "anything".into(),
         },
-        version_strategy: VersionStrategy::Closest,
         insecure_tls: true,
         ca_cert_path: None,
         proxied_entities_chain: None,

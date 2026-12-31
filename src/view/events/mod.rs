@@ -10,12 +10,11 @@ use crate::event::EventsPayload;
 use crate::view::events::state::{EventsState, MatchedEvent, WatchStatus};
 
 /// Reduce a watch-worker payload into `EventsState`. No-op when the
-/// state is not in watch mode (defensive — the worker may emit one
+/// state is not in watch mode (defensive. The worker may emit one
 /// final payload after the user cleared watch mode).
 ///
-/// `selected_row` is the currently-focused buffer index, if any.
-/// Used by `WatchSession::push_event` to keep the cursor anchored
-/// to the row the user is investigating during overflow.
+/// `selected_row` is the selected row, counted from the newest event. A
+/// new match moves it so that it stays on the same event.
 pub fn handle_watch_payload(
     state: &mut EventsState,
     payload: EventsPayload,
@@ -26,7 +25,13 @@ pub fn handle_watch_payload(
     };
     match payload {
         EventsPayload::WatchMatch { summary, attrs } => {
-            watch.push_event(MatchedEvent { summary, attrs }, selected_row);
+            state.selected_row = watch.push_event(
+                MatchedEvent {
+                    summary: *summary,
+                    attrs,
+                },
+                selected_row,
+            );
         }
         EventsPayload::WatchTick {
             events_per_sec_ewma,
@@ -66,7 +71,7 @@ pub fn pause_watch(state: &mut EventsState) {
 /// Flip the active watch back to `Waiting` so the next `WatchTick`
 /// promotes it to `Tailing`. Call after re-spawning the worker on
 /// tab re-entry. No-op when the watch is already in any non-Paused
-/// state — re-entering with a Failed or Tailing watch leaves the
+/// state, re-entering with a Failed or Tailing watch leaves the
 /// status untouched.
 pub fn resume_watch(state: &mut EventsState) {
     if let Some(w) = state.watch_mut()

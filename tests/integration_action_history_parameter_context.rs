@@ -7,17 +7,17 @@
 //! `usd_rate` parameter of `fixture-pc-orders` from `"1.0827"` to
 //! `"oops"`. NiFi records that as one or more flow-config audit events
 //! against the parameter context's UUID. This test asserts that at
-//! least one such audit event exists — the precise field shape varies
-//! across NiFi 2.6.0 / 2.10.0, so the assertion is intentionally
+//! least one such audit event exists. The precise field shape varies
+//! across NiFi 2.6.0 / 2.13.0, so the assertion is intentionally
 //! permissive.
 //!
-//! Gated on `#[ignore]` — run via `./integration-tests/run.sh` or
+//! Gated on `#[ignore]`: run via `./integration-tests/run.sh` or
 //! `cargo test --test integration_action_history_parameter_context -- \
 //! --ignored` after bringing up the Docker fixture.
 
 use nifi_lens::client::NifiClient;
 use nifi_lens::client::history::flow_actions_paginator;
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 
 #[path = "common/mod.rs"]
 mod common;
@@ -36,7 +36,6 @@ fn it_context(version: &str) -> ResolvedContext {
         name: context_for(version),
         url: format!("https://localhost:{}", port_for(version)),
         auth: ResolvedAuth::Password { username, password },
-        version_strategy: VersionStrategy::Closest,
         insecure_tls: false,
         ca_cert_path: Some(ca_path.into()),
         proxied_entities_chain: None,
@@ -90,7 +89,7 @@ async fn integration_action_history_parameter_context_records_apply_break_event(
 
         // Stream all pages until we either find an action that mentions
         // `usd_rate` (the headline mutation) or exhaust history. NiFi
-        // 2.6.0 and 2.10.0 differ on whether the `sourceId` filter
+        // 2.6.0 and 2.13.0 differ on whether the `sourceId` filter
         // returns parameter-context audit rows; we therefore accept
         // either: a non-empty filtered history (preferred), OR a
         // matching row found in unfiltered history below.
@@ -108,7 +107,7 @@ async fn integration_action_history_parameter_context_records_apply_break_event(
         }
 
         if !filtered_actions.is_empty() {
-            // Filter returned hits — every row must carry our source_id.
+            // Filter returned hits. Every row must carry our source_id.
             for action in &filtered_actions {
                 assert_eq!(
                     action.source_id.as_deref(),
@@ -118,7 +117,7 @@ async fn integration_action_history_parameter_context_records_apply_break_event(
                 );
             }
 
-            // Best-effort confirmation of the apply_break narrative —
+            // Best-effort confirmation of the apply_break narrative,
             // look for any action that references `usd_rate` in its
             // operation/source_name/inner action's source_name. NiFi's
             // exact placement varies; we don't fail on absence, just
@@ -146,10 +145,10 @@ async fn integration_action_history_parameter_context_records_apply_break_event(
 
         // Fallback: filter by sourceId returned nothing. Some NiFi
         // versions don't index parameter-context audit events under
-        // `sourceId` — pull recent unfiltered history and look for
+        // `sourceId`: pull recent unfiltered history and look for
         // a matching row by source_id field. This branch keeps the
         // test robust across version differences.
-        let mut unfiltered = nifi_rust_client::pagination::flow_history_dynamic(
+        let mut unfiltered = nifi_rust_client::pagination::flow_history(
             &client,
             nifi_rust_client::pagination::HistoryFilter::default(),
             500,

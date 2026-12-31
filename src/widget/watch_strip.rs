@@ -1,7 +1,7 @@
 //! Renders the Watch strip below the Events filter bar:
 //! predicate input + status chip + stats line.
 //!
-//! Layout — two visual rows inside a bordered box:
+//! Layout: two visual rows inside a bordered box:
 //!
 //! ```text
 //! +- Watch ----------------------------- (status) ------+
@@ -15,11 +15,11 @@
 //!
 //! Five status chips:
 //!
-//! - tailing — accent green
-//! - paused — muted
-//! - narrow required — warning
-//! - waiting — muted
-//! - failed — error (truncates the wrapped error to 40 chars)
+//! - tailing: accent green
+//! - paused: muted
+//! - narrow required: warning
+//! - waiting: muted
+//! - failed: error (truncates the wrapped error to 40 chars)
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -110,7 +110,7 @@ fn render_full(frame: &mut Frame, area: Rect, watch: &WatchSession, focused: boo
 
     // The bottom line is normally the stats. When a parse error is
     // sticky on the session (set by `commit_predicate`), replace the
-    // stats line with a focused error message — investigators care
+    // stats line with a focused error message, investigators care
     // far more about why their predicate didn't take than the ev/s
     // counter. The error stays visible until the next successful
     // commit, so the user can iterate on the predicate and see by
@@ -253,7 +253,6 @@ mod tests {
     #[test]
     fn render_is_noop_in_oneshot_mode() {
         let state = EventsState::new();
-        // Should not panic and should leave the buffer empty/unchanged.
         let backend = test_backend(4);
         let mut term = Terminal::new(backend).unwrap();
         term.draw(|f| {
@@ -261,6 +260,8 @@ mod tests {
             render(f, area, &state);
         })
         .unwrap();
+        let cells = term.backend().buffer().content();
+        assert!(cells.iter().all(|cell| cell.symbol() == " "));
     }
 
     #[test]

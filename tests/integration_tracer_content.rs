@@ -1,6 +1,6 @@
 //! Integration: Tracer content fetch.
 //!
-//! Gated with `#[ignore]` — only runs via `./integration-tests/run.sh`
+//! Gated with `#[ignore]`, only runs via `./integration-tests/run.sh`
 //! which boots the Docker fixture. The test fetches the latest provenance
 //! events for a component, picks any event that reports output content
 //! available, then fetches that content. A 404 / unavailable response is
@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use nifi_lens::client::tracer::ContentSide;
 use nifi_lens::client::{NifiClient, NodeKind};
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 use nifi_lens::error::NifiLensError;
 
 #[path = "common/mod.rs"]
@@ -42,7 +42,7 @@ async fn integration_tracer_content_text_render() {
         let client = make_client(version, &username, &password, &ca_path).await;
 
         // 1. Discover the orders-pipeline/transform/ConvertRecord-csv2json
-        //    processor — a running record-shaped stage that always produces
+        //    processor, a running record-shaped stage that always produces
         //    fresh provenance events shortly after seeding.
         let snap = client
             .root_pg_status()
@@ -56,7 +56,7 @@ async fn integration_tracer_content_text_render() {
             Some(id) => id,
             None => {
                 eprintln!(
-                    "  orders-pipeline/transform/ConvertRecord-csv2json not found on {version} — skipping"
+                    "  orders-pipeline/transform/ConvertRecord-csv2json not found on {version}, skipping"
                 );
                 continue;
             }
@@ -64,12 +64,12 @@ async fn integration_tracer_content_text_render() {
 
         // 2. Fetch the latest provenance events for the probe component.
         //    NiFi 2.6.0 may return 404 when no events are cached yet; treat
-        //    that as a skip — the test is about content fetch, not events.
+        //    that as a skip. The test is about content fetch, not events.
         let snapshot = match client.latest_events(&component_id, 20).await {
             Ok(s) => s,
             Err(NifiLensError::LatestProvenanceEventsFailed { .. }) => {
                 eprintln!(
-                    "  latest_events returned error for {component_id} on {version} — skipping"
+                    "  latest_events returned error for {component_id} on {version}, skipping"
                 );
                 continue;
             }
@@ -87,7 +87,7 @@ async fn integration_tracer_content_text_render() {
             .events
             .iter()
             .find(|e| {
-                // Use event_id as a proxy — fetch the detail to check availability.
+                // Use event_id as a proxy: fetch the detail to check availability.
                 // We pick the first event and attempt content fetch unconditionally;
                 // a 404 is acceptable.
                 let _ = e.event_id; // silence unused warning
@@ -96,7 +96,7 @@ async fn integration_tracer_content_text_render() {
             .cloned();
 
         let Some(summary) = event_with_content else {
-            eprintln!("  no events for {component_id} on {version} — skipping content fetch");
+            eprintln!("  no events for {component_id} on {version}, skipping content fetch");
             continue;
         };
 
@@ -109,7 +109,12 @@ async fn integration_tracer_content_text_render() {
         //    404 / unavailable → skip (content may be GC'd).
         //    Only transport errors (non-HTTP) fail the test.
         match client
-            .provenance_content(summary.event_id, ContentSide::Output, None)
+            .provenance_content(
+                summary.event_id,
+                summary.cluster_node_id.as_deref(),
+                ContentSide::Output,
+                None,
+            )
             .await
         {
             Ok(cs) => {
@@ -119,7 +124,7 @@ async fn integration_tracer_content_text_render() {
                 // Could be a 404 (content GC'd) or a 403 (no replay claim).
                 // Either is acceptable in an integration context.
                 eprintln!(
-                    "  content unavailable for event_id={} — acceptable",
+                    "  content unavailable for event_id={}, acceptable",
                     summary.event_id
                 );
             }
@@ -186,7 +191,6 @@ async fn make_client(version: &str, username: &str, password: &str, ca_path: &st
             username: username.to_string(),
             password: password.to_string(),
         },
-        version_strategy: VersionStrategy::Closest,
         insecure_tls: false,
         ca_cert_path: Some(ca_path.into()),
         proxied_entities_chain: None,
@@ -239,26 +243,26 @@ async fn orders_ingest_event_content_is_truncated_with_cap() {
             Some(id) => id,
             None => {
                 eprintln!(
-                    "  orders-pipeline/ingest/GenerateFlowFile not found on {version} — skipping"
+                    "  orders-pipeline/ingest/GenerateFlowFile not found on {version}, skipping"
                 );
                 continue;
             }
         };
         eprintln!("  GenerateFlowFile id={component_id}");
 
-        // 2. Poll for events with a retry loop — the 10-second schedule means
+        // 2. Poll for events with a retry loop: the 10-second schedule means
         //    events may not be present on a freshly-booted cluster.
         //    GenerateFlowFile emits CREATE (output content available); other
         //    event types like DROP carry only metadata and would fail the
         //    truncation assertion. Filter for CREATE.
         //    Retry every 10 seconds for up to 2 minutes.
         let poll_deadline = std::time::Instant::now() + Duration::from_secs(120);
-        let event_id = loop {
+        let event = loop {
             let snap = match client.latest_events(&component_id, 20).await {
                 Ok(s) => s,
                 Err(NifiLensError::LatestProvenanceEventsFailed { .. }) => {
                     eprintln!(
-                        "  latest_events returned error for {component_id} on {version} — skipping"
+                        "  latest_events returned error for {component_id} on {version}, skipping"
                     );
                     break None;
                 }
@@ -271,11 +275,11 @@ async fn orders_ingest_event_content_is_truncated_with_cap() {
                     snap.events.len(),
                     create.event_id
                 );
-                break Some(create.event_id);
+                break Some((create.event_id, create.cluster_node_id.clone()));
             }
 
             if std::time::Instant::now() >= poll_deadline {
-                eprintln!("  no orders ingest CREATE events after 2 min on {version} — skipping");
+                eprintln!("  no orders ingest CREATE events after 2 min on {version}, skipping");
                 break None;
             }
             eprintln!(
@@ -285,11 +289,14 @@ async fn orders_ingest_event_content_is_truncated_with_cap() {
             tokio::time::sleep(Duration::from_secs(10)).await;
         };
 
-        let Some(event_id) = event_id else { continue };
+        let Some((event_id, node)) = event else {
+            continue;
+        };
+        let node = node.as_deref();
 
         // 3a. Capped fetch: expect exactly ORDERS_CAP_BYTES with truncated=true.
         match client
-            .provenance_content(event_id, ContentSide::Output, Some(ORDERS_CAP_BYTES))
+            .provenance_content(event_id, node, ContentSide::Output, Some(ORDERS_CAP_BYTES))
             .await
         {
             Ok(cs) => {
@@ -308,7 +315,7 @@ async fn orders_ingest_event_content_is_truncated_with_cap() {
             }
             Err(NifiLensError::ProvenanceContentFetchFailed { .. }) => {
                 eprintln!(
-                    "  content GC'd for event_id={event_id} on {version} — skipping capped assertion"
+                    "  content GC'd for event_id={event_id} on {version}, skipping capped assertion"
                 );
                 continue;
             }
@@ -317,7 +324,7 @@ async fn orders_ingest_event_content_is_truncated_with_cap() {
 
         // 3b. Uncapped fetch: expect the full ORDERS_FULL_BYTES with truncated=false.
         match client
-            .provenance_content(event_id, ContentSide::Output, None)
+            .provenance_content(event_id, node, ContentSide::Output, None)
             .await
         {
             Ok(cs) => {
@@ -336,7 +343,7 @@ async fn orders_ingest_event_content_is_truncated_with_cap() {
             }
             Err(NifiLensError::ProvenanceContentFetchFailed { .. }) => {
                 eprintln!(
-                    "  content GC'd for event_id={event_id} on {version} — skipping uncapped assertion"
+                    "  content GC'd for event_id={event_id} on {version}, skipping uncapped assertion"
                 );
             }
             Err(other) => panic!("uncapped content fetch on {version} failed: {other:?}"),
@@ -348,7 +355,7 @@ async fn orders_ingest_event_content_is_truncated_with_cap() {
 /// `orders-pipeline/transform` ADDS the `_max_retries` attribute (sourced
 /// from the `#{retry_max}` parameter). A provenance event on that processor
 /// should expose an `AttributeTriple` with `previous: None` and
-/// `current: Some(_)` for that key — the additive-attribute analogue of the
+/// `current: Some(_)` for that key. The additive-attribute analogue of the
 /// legacy delete-attribute coverage.
 #[tokio::test(flavor = "current_thread")]
 #[ignore]
@@ -378,7 +385,7 @@ async fn tag_retries_processor_reports_added_attribute() {
             Some(id) => id,
             None => {
                 eprintln!(
-                    "  orders-pipeline/transform/UpdateAttribute-tag-retries not found on {version} — skipping"
+                    "  orders-pipeline/transform/UpdateAttribute-tag-retries not found on {version}, skipping"
                 );
                 continue;
             }
@@ -386,19 +393,19 @@ async fn tag_retries_processor_reports_added_attribute() {
         eprintln!("  UpdateAttribute-tag-retries id={component_id}");
 
         // 2. Fetch the latest events for the tag-retries processor.
-        //    If the event list is empty, skip (lenient — orders-pipeline runs
+        //    If the event list is empty, skip (lenient: orders-pipeline runs
         //    at 10s and the FX-rate stage may have broken upstream flow).
         let snap = match client.latest_events(&component_id, 5).await {
             Ok(s) => s,
             Err(NifiLensError::LatestProvenanceEventsFailed { .. }) => {
-                eprintln!("  latest_events error for {component_id} on {version} — skipping");
+                eprintln!("  latest_events error for {component_id} on {version}, skipping");
                 continue;
             }
             Err(other) => panic!("latest_events on {version} failed: {other:?}"),
         };
 
         let Some(summary) = snap.events.first().cloned() else {
-            eprintln!("  no events for UpdateAttribute-tag-retries on {version} — skipping");
+            eprintln!("  no events for UpdateAttribute-tag-retries on {version}, skipping");
             continue;
         };
         eprintln!(
@@ -408,11 +415,14 @@ async fn tag_retries_processor_reports_added_attribute() {
         );
 
         // 3. Fetch the full event detail and check for the added attribute.
-        let detail = match client.get_provenance_event(summary.event_id).await {
+        let detail = match client
+            .get_provenance_event(summary.event_id, summary.cluster_node_id.as_deref())
+            .await
+        {
             Ok(d) => d,
             Err(NifiLensError::ProvenanceEventFetchFailed { .. }) => {
                 eprintln!(
-                    "  event detail unavailable for event_id={} on {version} — skipping",
+                    "  event detail unavailable for event_id={} on {version}, skipping",
                     summary.event_id
                 );
                 continue;

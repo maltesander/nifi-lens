@@ -19,7 +19,7 @@ pub fn format_severity_label(level: &str) -> String {
     }
 }
 
-/// [`Style`] for a severity label — color only, no modifiers.
+/// [`Style`] for a severity label, color only, no modifiers.
 pub fn severity_style(level: &str) -> Style {
     Severity::parse(level).style()
 }

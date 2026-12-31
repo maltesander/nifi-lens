@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use nifi_rust_client::dynamic::{DynamicClient, types};
+use nifi_rust_client::{NifiClient, types};
 use nifi_rust_client::{NifiError, wait};
 
 use crate::entities::{make_controller_service, props};
@@ -35,7 +35,7 @@ pub struct ServiceIds {
     pub json_writer_id: String,
 }
 
-pub async fn seed(client: &DynamicClient, parent_pg_id: &str) -> Result<ServiceIds> {
+pub async fn seed(client: &NifiClient, parent_pg_id: &str) -> Result<ServiceIds> {
     let json_reader_id = create_enabled_json_reader(client, parent_pg_id).await?;
     let json_writer_id = create_enabled_json_writer(client, parent_pg_id).await?;
     create_disabled_csv_reader(client, parent_pg_id).await?;
@@ -46,7 +46,7 @@ pub async fn seed(client: &DynamicClient, parent_pg_id: &str) -> Result<ServiceI
     })
 }
 
-async fn create_enabled_json_reader(client: &DynamicClient, parent_pg_id: &str) -> Result<String> {
+async fn create_enabled_json_reader(client: &NifiClient, parent_pg_id: &str) -> Result<String> {
     create_and_enable_cs(
         client,
         parent_pg_id,
@@ -56,7 +56,7 @@ async fn create_enabled_json_reader(client: &DynamicClient, parent_pg_id: &str) 
     .await
 }
 
-async fn create_enabled_json_writer(client: &DynamicClient, parent_pg_id: &str) -> Result<String> {
+async fn create_enabled_json_writer(client: &NifiClient, parent_pg_id: &str) -> Result<String> {
     create_and_enable_cs(
         client,
         parent_pg_id,
@@ -69,7 +69,7 @@ async fn create_enabled_json_writer(client: &DynamicClient, parent_pg_id: &str) 
 /// Create a controller service, wait for it to reach DISABLED (validated),
 /// then enable it and wait until ENABLED. Returns the CS id.
 async fn create_and_enable_cs(
-    client: &DynamicClient,
+    client: &NifiClient,
     parent_pg_id: &str,
     name: &str,
     cs_type: &str,
@@ -94,7 +94,7 @@ async fn create_and_enable_cs(
 
     // Freshly created CS sits in DISABLED. Wait for validation to finish.
     let validated_timeout = Duration::from_secs(15);
-    wait::controller_service_state_dynamic(
+    wait::controller_service_state(
         client,
         &id,
         wait::ControllerServiceTargetState::Disabled,
@@ -107,7 +107,7 @@ async fn create_and_enable_cs(
     .await
     .map_err(|e| map_wait_err(e, name, "DISABLED (validated)", validated_timeout))?;
 
-    // Flip to ENABLED — fetch the current revision first; NiFi uses
+    // Flip to ENABLED: fetch the current revision first; NiFi uses
     // optimistic concurrency and rejects stale revision numbers.
     let current = client
         .controller_services()
@@ -122,7 +122,7 @@ async fn create_and_enable_cs(
     })?;
 
     let mut run_status = types::ControllerServiceRunStatusEntity::default();
-    run_status.state = Some("ENABLED".to_string());
+    run_status.state = Some("ENABLED".into());
     run_status.revision = Some(revision);
     client
         .controller_services()
@@ -134,7 +134,7 @@ async fn create_and_enable_cs(
         })?;
 
     let enabled_timeout = Duration::from_secs(30);
-    wait::controller_service_state_dynamic(
+    wait::controller_service_state(
         client,
         &id,
         wait::ControllerServiceTargetState::Enabled,
@@ -154,7 +154,7 @@ async fn create_and_enable_cs(
 /// Public version of `create_and_enable_cs` for use by `orders` modules
 /// that need to create scoped (PG-local) controller services.
 pub async fn create_and_enable_cs_inline(
-    client: &DynamicClient,
+    client: &NifiClient,
     parent_pg_id: &str,
     name: &str,
     cs_type: &str,
@@ -162,7 +162,7 @@ pub async fn create_and_enable_cs_inline(
     create_and_enable_cs(client, parent_pg_id, name, cs_type).await
 }
 
-async fn create_disabled_csv_reader(client: &DynamicClient, parent_pg_id: &str) -> Result<()> {
+async fn create_disabled_csv_reader(client: &NifiClient, parent_pg_id: &str) -> Result<()> {
     tracing::info!("creating fixture-csv-reader (leave DISABLED)");
     let body = make_controller_service(
         "fixture-csv-reader",
@@ -180,10 +180,10 @@ async fn create_disabled_csv_reader(client: &DynamicClient, parent_pg_id: &str) 
     Ok(())
 }
 
-async fn create_invalid_json_writer(client: &DynamicClient, parent_pg_id: &str) -> Result<()> {
+async fn create_invalid_json_writer(client: &NifiClient, parent_pg_id: &str) -> Result<()> {
     tracing::info!("creating fixture-broken-writer (target: INVALID)");
     // DBCPConnectionPool requires Database Connection URL + Database Driver
-    // Class Name + Database Driver Location — all unset here, so the CS
+    // Class Name + Database Driver Location. All unset here, so the CS
     // cannot validate. Using a JDBC pool rather than a JSON reader/writer
     // because the JSON services tolerate empty properties in NiFi 2.x.
     let body = make_controller_service(
@@ -207,7 +207,7 @@ async fn create_invalid_json_writer(client: &DynamicClient, parent_pg_id: &str) 
             message: "fixture-broken-writer has no id".into(),
         })?;
 
-    // Poll for any terminal state. The CS name is already correct — if
+    // Poll for any terminal state. The CS name is already correct: if
     // validation doesn't populate errors in 15s, we log the state and
     // continue rather than failing the whole seed. Browser rendering
     // tolerates either state; the Overview "invalid" bucket gets
@@ -234,6 +234,7 @@ async fn create_invalid_json_writer(client: &DynamicClient, parent_pg_id: &str) 
                     .component
                     .as_ref()
                     .and_then(|c| c.state.clone())
+                    .map(String::from)
                     .unwrap_or_default();
                 let errs = got
                     .component

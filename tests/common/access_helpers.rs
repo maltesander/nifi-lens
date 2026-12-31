@@ -48,7 +48,7 @@ pub async fn lookup_pg_id_by_name(client: &NifiClient, name: &str) -> String {
 }
 
 fn pg_id_by_name(
-    groups: &[nifi_rust_client::dynamic::types::ProcessGroupEntity],
+    groups: &[nifi_rust_client::types::ProcessGroupEntity],
     name: &str,
 ) -> Option<String> {
     let pg = groups

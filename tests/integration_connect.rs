@@ -4,7 +4,7 @@
 //! (generated from `integration-tests/versions.toml`).
 
 use nifi_lens::client::NifiClient;
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 
 #[path = "common/mod.rs"]
 mod common;
@@ -30,7 +30,6 @@ async fn connect_detects_version_and_reads_about() {
                 username: username.clone(),
                 password: password.clone(),
             },
-            version_strategy: VersionStrategy::Closest,
             insecure_tls: false,
             ca_cert_path: Some(ca_path.clone().into()),
             proxied_entities_chain: None,

@@ -16,9 +16,7 @@ use crate::client::{
     RootPgStatusSnapshot,
     browser::{NodeKind, NodeStatusSummary, RawNode},
 };
-use crate::config::{
-    AuthConfig, Config, Context, PasswordAuthConfig, PasswordCredentials, VersionStrategy,
-};
+use crate::config::{AuthConfig, Config, Context, PasswordAuthConfig, PasswordCredentials};
 
 /// Construct a minimal `Config` suitable for reducer and widget tests.
 pub(crate) fn tiny_config() -> Config {
@@ -39,10 +37,10 @@ pub(crate) fn tiny_config() -> Config {
                     password: "x".into(),
                 },
             }),
-            version_strategy: VersionStrategy::Strict,
             insecure_tls: false,
             ca_cert_path: None,
             proxied_entities_chain: None,
+            version_strategy: None,
             proxy_url: None,
             http_proxy_url: None,
             https_proxy_url: None,
@@ -59,6 +57,23 @@ pub(crate) fn fresh_state() -> AppState {
         &c,
         "https://nifi.test:8443".into(),
     )
+}
+
+/// Give `state` an in-memory clipboard. With `fail` set every call errors.
+pub(crate) fn fake_clipboard(state: &mut AppState, content: &str, fail: bool) {
+    use crate::app::clipboard::{ClipboardHandle, FakeClipboard};
+    state.clipboard = Some(ClipboardHandle::Fake(FakeClipboard {
+        content: content.into(),
+        fail,
+    }));
+}
+
+/// Text currently held by the clipboard installed by [`fake_clipboard`].
+pub(crate) fn fake_clipboard_text(state: &AppState) -> Option<&str> {
+    match state.clipboard.as_ref()? {
+        crate::app::clipboard::ClipboardHandle::Fake(f) => Some(f.content.as_str()),
+        crate::app::clipboard::ClipboardHandle::System(_) => None,
+    }
 }
 
 /// Construct a minimal `RootPgStatusSnapshot` for Browser reducer tests
@@ -107,7 +122,7 @@ pub(crate) fn tiny_controller_services(
 
 /// Filler value for the `fetch_duration` field on synthetic
 /// `ClusterUpdate`s built in tests. Tests never read this value
-/// back — it's there only because the struct requires it.
+/// back. It's there only because the struct requires it.
 pub(crate) fn default_fetch_duration() -> Duration {
     Duration::from_millis(5)
 }

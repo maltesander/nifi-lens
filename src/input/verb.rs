@@ -103,12 +103,12 @@ pub enum BrowserVerb {
     OpenParameterContext,
     OpenActionHistory,
     ShowVersionControl,
-    /// `w` — cross-link to Events watch sub-mode pre-narrowed to the
+    /// `w`: cross-link to Events watch sub-mode pre-narrowed to the
     /// selected component. Active for Processor / ProcessGroup /
     /// RemoteProcessGroup rows; disabled for the rest (folder /
     /// connection / port / controller service).
     Watch,
-    /// `u` — open the per-component Access modal showing who can
+    /// `u`: open the per-component Access modal showing who can
     /// view / modify / view-data / operate / manage-policies on the
     /// selected UUID-bearing leaf.
     OpenAccess,
@@ -119,7 +119,7 @@ pub enum BrowserVerb {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BrowserQueueVerb {
     Common(CommonVerb),
-    /// Tab — focus the listing rows from tree focus. Reused on Esc to
+    /// Tab: focus the listing rows from tree focus. Reused on Esc to
     /// detect when the active focus state should drop back to the tree.
     FocusListing,
     PeekAttributes,
@@ -143,17 +143,17 @@ pub enum EventsVerb {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventsWatchVerb {
     Common(CommonVerb),
-    /// `w` — focus the predicate input. (Cross-link from Browser/Tracer
-    /// rows uses the same chord, dispatched by Tasks 20/21.)
+    /// `w`: focus the predicate input. From one-shot mode, enter watch mode
+    /// first.
     EditPredicate,
-    /// `p` — pause / resume the worker.
+    /// `p`: pause / resume the worker.
     Pause,
-    /// `Shift+C` — clear the rolling buffer (predicate is preserved;
+    /// `Shift+C`: clear the rolling buffer (predicate is preserved;
     /// `c` lowercase remains the inherited `CommonVerb::Copy`).
     ClearBuffer,
-    /// `Enter` — commit the predicate input. Parse error keeps focus.
+    /// `Enter`: commit the predicate input. Parse error keeps focus.
     CommitPredicate,
-    /// `Esc` — when predicate input is focused, unfocus and return
+    /// `Esc`: when predicate input is focused, unfocus and return
     /// to row navigation. (Esc with row focused goes via `CommonVerb::Close`.)
     UnfocusPredicate,
 }
@@ -164,7 +164,7 @@ pub enum TracerVerb {
     Save,
     ToggleDiff,
     OpenContentModal,
-    /// `w` — cross-link from the focused tracer event row to the Events
+    /// `w`: cross-link from the focused tracer event row to the Events
     /// tab in watch sub-mode, scoped to the event's `component_id`.
     /// Emitted only when the focused event has a non-empty `component_id`;
     /// otherwise the chord is suppressed and the dispatch is a no-op.
@@ -229,14 +229,6 @@ impl Verb for BulletinsVerb {
     fn enabled(self, ctx: &HintContext<'_>) -> bool {
         match self {
             Self::OpenDetail => !ctx.state.bulletins.ring.is_empty(),
-            Self::Common(CommonVerb::SearchNext) | Self::Common(CommonVerb::SearchPrev) => ctx
-                .state
-                .bulletins
-                .detail_modal
-                .as_ref()
-                .and_then(|m| m.search.as_ref())
-                .map(|s| s.committed)
-                .unwrap_or(false),
             _ => true,
         }
     }
@@ -254,9 +246,6 @@ impl Verb for BulletinsVerb {
             Self::ClearFilters,
             Self::Common(CommonVerb::OpenSearch),
             Self::OpenDetail,
-            Self::Common(CommonVerb::Refresh),
-            Self::Common(CommonVerb::SearchNext),
-            Self::Common(CommonVerb::SearchPrev),
         ]
     }
 }
@@ -421,7 +410,7 @@ impl Verb for EventsVerb {
             Self::EditField(FilterField::Source) => "edit source filter",
             Self::EditField(FilterField::Uuid) => "edit uuid filter",
             Self::EditField(FilterField::Attr) => "edit attributes filter",
-            Self::NewQuery => "clear filters and submit new query",
+            Self::NewQuery => "clear filters and results",
             Self::Reset => "reset filters (no submit)",
             Self::RaiseCap => "raise result cap 500 -> 5000",
         }
@@ -501,11 +490,8 @@ impl Verb for EventsWatchVerb {
         }
     }
     fn show_in_hint_bar(self) -> bool {
-        // SearchNext/Prev only relevant during search; hide unless committed.
-        !matches!(
-            self,
-            Self::Common(CommonVerb::SearchNext) | Self::Common(CommonVerb::SearchPrev)
-        )
+        // While the predicate is edited the bar shows the text-input keys.
+        !matches!(self, Self::CommitPredicate | Self::UnfocusPredicate)
     }
     fn all() -> &'static [Self] {
         &[
@@ -513,11 +499,6 @@ impl Verb for EventsWatchVerb {
             Self::Pause,
             Self::ClearBuffer,
             Self::CommitPredicate,
-            Self::Common(CommonVerb::OpenSearch),
-            Self::Common(CommonVerb::SearchNext),
-            Self::Common(CommonVerb::SearchPrev),
-            Self::Common(CommonVerb::Refresh),
-            Self::Common(CommonVerb::Copy),
             Self::UnfocusPredicate,
             Self::Common(CommonVerb::Close),
         ]
@@ -562,7 +543,7 @@ impl Verb for TracerVerb {
             Self::ToggleDiff => ctx.state.tracer_attributes_tab_is_active(),
             Self::OpenContentModal => {
                 // The handler opens the modal from any sub-tab as long as a
-                // lineage event with content is loaded — match that here so
+                // lineage event with content is loaded, match that here so
                 // the hint bar doesn't gray `i` while it's actually
                 // dispatchable. The outer `current_tab != Tracer` guard above
                 // already handles the tab gate.
@@ -639,7 +620,7 @@ impl Verb for ContentModalVerb {
             Self::HunkNext => "change",
             Self::Save => "save",
             // SwitchTabPrev / JumpInput / JumpOutput / JumpDiff / HunkPrev
-            // have no hint — they're surfaced in the `?` help modal only.
+            // have no hint. They're surfaced in the `?` help modal only.
             _ => "",
         }
     }
@@ -741,7 +722,7 @@ impl Verb for VersionControlModalVerb {
         match self {
             Self::Common(c) => c.hint(),
             Self::ToggleEnvironmental => "bundle diffs",
-            // Scroll variants have no hint — surfaced in `?` help only.
+            // Scroll variants have no hint, surfaced in `?` help only.
             _ => "",
         }
     }
@@ -749,7 +730,7 @@ impl Verb for VersionControlModalVerb {
         50
     }
     fn show_in_hint_bar(self) -> bool {
-        // `n` / `N` for search cycling are intentionally hidden — they
+        // `n` / `N` for search cycling are intentionally hidden. They
         // crowd the bar and the user discovers them after `/` opens
         // search. This matches Access / Identity / Reporting Tasks.
         matches!(
@@ -762,7 +743,7 @@ impl Verb for VersionControlModalVerb {
         )
     }
     fn enabled(self, _ctx: &HintContext<'_>) -> bool {
-        // Modal is the dispatch gate — chords only fire when the
+        // Modal is the dispatch gate. Chords only fire when the
         // keymap is in modal mode. Always return true here; dispatch
         // suppresses outside the modal.
         true
@@ -789,7 +770,7 @@ impl Verb for VersionControlModalVerb {
 /// Tab-level chords for the Overview tab.
 ///
 /// Currently a single chord: `t` opens the reporting-tasks modal. Mirrors
-/// the per-tab verb enums for Bulletins, Browser, Events, and Tracer — the
+/// the per-tab verb enums for Bulletins, Browser, Events, and Tracer. The
 /// keymap routes `ViewId::Overview` events to this table when the modal is
 /// not yet open (the modal's own gate takes over once it is).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -835,13 +816,13 @@ pub enum OverviewReportingTasksVerb {
     PageDown,
     JumpTop,
     JumpBottom,
-    /// `Enter` — when List pane focused: shift focus to Detail pane.
+    /// `Enter`: when List pane focused: shift focus to Detail pane.
     /// When Detail pane focused: cross-link if the focused row is actionable.
     FocusDetail,
-    /// `Tab` — cycle to the next focusable detail sub-section, wrapping
+    /// `Tab`: cycle to the next focusable detail sub-section, wrapping
     /// from the last section back to the List pane.
     NextPane,
-    /// `Shift+Tab` — cycle to the previous focusable detail sub-section,
+    /// `Shift+Tab`: cycle to the previous focusable detail sub-section,
     /// wrapping from the first section back to the List pane.
     PrevPane,
 }
@@ -891,7 +872,7 @@ impl Verb for OverviewReportingTasksVerb {
 
     fn show_in_hint_bar(self) -> bool {
         // Hide natural-navigation chords and search-cycling chords from the
-        // footer strip — they are intuitive and crowd out meaningful verbs.
+        // footer strip. They are intuitive and crowd out meaningful verbs.
         !matches!(
             self,
             Self::RowUp
@@ -903,13 +884,11 @@ impl Verb for OverviewReportingTasksVerb {
                 | Self::FocusDetail
                 | Self::NextPane
                 | Self::PrevPane
-                | Self::Common(CommonVerb::SearchNext)
-                | Self::Common(CommonVerb::SearchPrev)
         )
     }
 
     fn enabled(self, _ctx: &HintContext<'_>) -> bool {
-        // Modal is the dispatch gate — chords only fire when the keymap is in
+        // Modal is the dispatch gate. Chords only fire when the keymap is in
         // modal mode. Always return true here; dispatch suppresses outside the
         // modal.
         true
@@ -928,8 +907,6 @@ impl Verb for OverviewReportingTasksVerb {
             Self::NextPane,
             Self::PrevPane,
             Self::Common(CommonVerb::OpenSearch),
-            Self::Common(CommonVerb::SearchNext),
-            Self::Common(CommonVerb::SearchPrev),
             Self::Common(CommonVerb::Copy),
             Self::Common(CommonVerb::Refresh),
         ]
@@ -946,7 +923,7 @@ pub enum ParameterContextModalVerb {
     PageDown,
     JumpTop,
     JumpBottom,
-    /// `Enter` — when Sidebar focused: shift focus to Body.
+    /// `Enter`: when Sidebar focused: shift focus to Body.
     /// When Body focused: no-op (activation not required in v0.1).
     FocusBody,
     ToggleByContext,
@@ -1003,7 +980,7 @@ impl Verb for ParameterContextModalVerb {
 
     fn show_in_hint_bar(self) -> bool {
         // Hide natural-navigation chords (arrows, paging, jump, focus)
-        // and search-cycling chords from the footer strip — they're
+        // and search-cycling chords from the footer strip. They're
         // intuitive and crowd out the meaningful verbs (search, copy,
         // refresh, toggles, close).
         !matches!(
@@ -1021,7 +998,7 @@ impl Verb for ParameterContextModalVerb {
     }
 
     fn enabled(self, _ctx: &HintContext<'_>) -> bool {
-        // Modal is the dispatch gate — chords only fire when the
+        // Modal is the dispatch gate. Chords only fire when the
         // keymap is in modal mode. Always return true here; dispatch
         // suppresses outside the modal.
         true
@@ -1059,7 +1036,7 @@ pub enum ActionHistoryModalVerb {
     PageDown,
     JumpTop,
     JumpBottom,
-    /// Enter — toggle inline expansion of the selected row.
+    /// Enter: toggle inline expansion of the selected row.
     ToggleExpand,
 }
 
@@ -1092,7 +1069,7 @@ impl Verb for ActionHistoryModalVerb {
         match self {
             Self::Common(c) => c.hint(),
             Self::ToggleExpand => "expand",
-            // Scroll/page/jump variants have no hint — surfaced in `?` help only.
+            // Scroll/page/jump variants have no hint, surfaced in `?` help only.
             _ => "",
         }
     }
@@ -1112,7 +1089,7 @@ impl Verb for ActionHistoryModalVerb {
         )
     }
     fn enabled(self, _ctx: &HintContext<'_>) -> bool {
-        // Modal is the dispatch gate — chords only fire when the
+        // Modal is the dispatch gate. Chords only fire when the
         // keymap is in modal mode.
         true
     }
@@ -1140,7 +1117,13 @@ impl Verb for ActionHistoryModalVerb {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BrowserPeekVerb {
     Common(CommonVerb),
-    /// `c` — copy the loaded attributes table as pretty-printed JSON.
+    ScrollUp,
+    ScrollDown,
+    PageUp,
+    PageDown,
+    JumpTop,
+    JumpBottom,
+    /// `c`: copy the loaded attributes table as pretty-printed JSON.
     CopyAsJson,
 }
 
@@ -1148,12 +1131,24 @@ impl Verb for BrowserPeekVerb {
     fn chord(self) -> Chord {
         match self {
             Self::Common(c) => c.chord(),
+            Self::ScrollUp => Chord::simple(KeyCode::Up),
+            Self::ScrollDown => Chord::simple(KeyCode::Down),
+            Self::PageUp => Chord::simple(KeyCode::PageUp),
+            Self::PageDown => Chord::simple(KeyCode::PageDown),
+            Self::JumpTop => Chord::simple(KeyCode::Home),
+            Self::JumpBottom => Chord::simple(KeyCode::End),
             Self::CopyAsJson => Chord::simple(KeyCode::Char('c')),
         }
     }
     fn label(self) -> &'static str {
         match self {
             Self::Common(c) => c.label(),
+            Self::ScrollUp => "scroll up",
+            Self::ScrollDown => "scroll down",
+            Self::PageUp => "page up",
+            Self::PageDown => "page down",
+            Self::JumpTop => "scroll to top",
+            Self::JumpBottom => "scroll to bottom",
             Self::CopyAsJson => "copy attributes as JSON",
         }
     }
@@ -1161,23 +1156,30 @@ impl Verb for BrowserPeekVerb {
         match self {
             Self::Common(c) => c.hint(),
             Self::CopyAsJson => "copy json",
+            // Scrolling is listed in the `?` help only.
+            _ => "",
         }
     }
     fn priority(self) -> u8 {
         50
     }
     fn show_in_hint_bar(self) -> bool {
-        // Show all — the modal hint strip has room.
-        true
+        matches!(self, Self::Common(_) | Self::CopyAsJson)
     }
     fn enabled(self, _ctx: &HintContext<'_>) -> bool {
-        // Modal is the dispatch gate — chords only fire when the
+        // Modal is the dispatch gate. Chords only fire when the
         // keymap is in peek-modal mode.
         true
     }
     fn all() -> &'static [Self] {
         &[
             Self::Common(CommonVerb::Close),
+            Self::ScrollUp,
+            Self::ScrollDown,
+            Self::PageUp,
+            Self::PageDown,
+            Self::JumpTop,
+            Self::JumpBottom,
             Self::Common(CommonVerb::OpenSearch),
             Self::Common(CommonVerb::SearchNext),
             Self::Common(CommonVerb::SearchPrev),
@@ -1196,7 +1198,7 @@ pub enum AccessModalVerb {
     PageDown,
     JumpTop,
     JumpBottom,
-    /// `Enter` — open identity drill-in for the focused row.
+    /// `Enter`: open identity drill-in for the focused row.
     DrillIdentity,
 }
 
@@ -1277,7 +1279,7 @@ pub enum IdentityModalVerb {
     PageDown,
     JumpTop,
     JumpBottom,
-    /// `Enter` — cross-link to Browser arena entry for the focused
+    /// `Enter`: cross-link to Browser arena entry for the focused
     /// UUID-bearing resource. No-op for global resources.
     CrossLink,
 }
@@ -1486,7 +1488,7 @@ mod tests {
 
     #[test]
     fn bulletins_pause_is_lowercase_p() {
-        // `p` is the consistent pause chord across the app — also bound
+        // `p` is the consistent pause chord across the app, also bound
         // on `EventsWatchVerb::Pause`. The chord-case convention
         // (lowercase = action / open / cross-link, Shift = filter or
         // group-by) puts state mutations like pause into lowercase.
@@ -1519,7 +1521,7 @@ mod tests {
             assert_ne!(
                 c.key,
                 KeyCode::Char('g'),
-                "Bulletins verb {v:?} must not bind bare `g` — that's the go-leader"
+                "Bulletins verb {v:?} must not bind `g`, the goto chord"
             );
         }
     }
@@ -2039,7 +2041,7 @@ mod tests {
     #[test]
     fn events_watch_verb_chords_no_dupes() {
         // `UnfocusPredicate` and `Common(Close)` intentionally share `Esc`
-        // (focus-state-dispatched at runtime — see variant rustdoc). All
+        // (focus-state-dispatched at runtime. See variant rustdoc). All
         // other chords must be unique within this enum's namespace.
         let mut seen = std::collections::HashSet::new();
         for v in EventsWatchVerb::all() {

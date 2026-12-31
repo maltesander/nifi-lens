@@ -1,11 +1,11 @@
-//! Shared fixture helpers — PG / processor / port / connection creation
+//! Shared fixture helpers: PG / processor / port / connection creation
 //! plus state-transition polling. Previously embedded inside healthy.rs;
 //! extracted so non-healthy fixture modules don't have to depend on a
 //! sibling fixture module that's slated for deletion.
 
 use std::time::Duration;
 
-use nifi_rust_client::dynamic::{DynamicClient, types};
+use nifi_rust_client::{NifiClient, types};
 
 use crate::entities::{make_connection, make_pg, make_port};
 use crate::error::{Result, SeederError};
@@ -19,7 +19,7 @@ pub(crate) enum PortKind {
 }
 
 pub(crate) async fn create_child_pg(
-    client: &DynamicClient,
+    client: &NifiClient,
     parent_pg_id: &str,
     name: &str,
 ) -> Result<String> {
@@ -42,7 +42,7 @@ pub(crate) async fn create_child_pg(
 }
 
 pub(crate) async fn create_processor(
-    client: &DynamicClient,
+    client: &NifiClient,
     pg_id: &str,
     body: types::ProcessorEntity,
     name: &str,
@@ -65,7 +65,7 @@ pub(crate) async fn create_processor(
 }
 
 pub(crate) async fn create_input_port(
-    client: &DynamicClient,
+    client: &NifiClient,
     pg_id: &str,
     name: &str,
 ) -> Result<String> {
@@ -88,7 +88,7 @@ pub(crate) async fn create_input_port(
 }
 
 pub(crate) async fn create_output_port(
-    client: &DynamicClient,
+    client: &NifiClient,
     pg_id: &str,
     name: &str,
 ) -> Result<String> {
@@ -113,7 +113,7 @@ pub(crate) async fn create_output_port(
 /// Create a connection where source and destination live in the same PG
 /// (the typical intra-PG case).
 pub(crate) async fn create_connection_in_pg(
-    client: &DynamicClient,
+    client: &NifiClient,
     pg_id: &str,
     source_id: &str,
     source_type: &str,
@@ -138,12 +138,12 @@ pub(crate) async fn create_connection_in_pg(
 /// Create a connection where source and destination may live in different
 /// child PGs (used for cross-PG connections via ports).
 ///
-/// * `container_pg_id` — PG that owns the connection itself
-/// * `source_group_id` — PG that contains the source component
-/// * `destination_group_id` — PG that contains the destination component
+/// * `container_pg_id`: PG that owns the connection itself
+/// * `source_group_id`: PG that contains the source component
+/// * `destination_group_id`: PG that contains the destination component
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn create_connection_between(
-    client: &DynamicClient,
+    client: &NifiClient,
     container_pg_id: &str,
     source_group_id: &str,
     source_id: &str,
@@ -192,7 +192,7 @@ pub(crate) async fn create_connection_between(
 /// Poll until the processor has `component.state == "STOPPED"` and no
 /// validation errors.
 pub(crate) async fn wait_for_valid(
-    client: &DynamicClient,
+    client: &NifiClient,
     processor_id: &str,
     name: &str,
 ) -> Result<()> {
@@ -213,7 +213,11 @@ pub(crate) async fn wait_for_valid(
             let Some(component) = got.component else {
                 return Ok(None);
             };
-            let state = component.state.clone().unwrap_or_default();
+            let state = component
+                .state
+                .clone()
+                .map(String::from)
+                .unwrap_or_default();
             let errs = component.validation_errors.clone().unwrap_or_default();
             if state == "STOPPED" && errs.is_empty() {
                 Ok(Some(()))
@@ -225,8 +229,8 @@ pub(crate) async fn wait_for_valid(
     .await
 }
 
-pub(crate) async fn start_processor(client: &DynamicClient, id: &str) -> Result<()> {
-    // NiFi uses optimistic concurrency — we must send the current revision,
+pub(crate) async fn start_processor(client: &NifiClient, id: &str) -> Result<()> {
+    // NiFi uses optimistic concurrency. We must send the current revision,
     // not a hardcoded 0. Fetch it just before the PUT.
     let current = client
         .processors()
@@ -241,7 +245,7 @@ pub(crate) async fn start_processor(client: &DynamicClient, id: &str) -> Result<
     })?;
 
     let mut body = types::ProcessorRunStatusEntity::default();
-    body.state = Some("RUNNING".to_string());
+    body.state = Some("RUNNING".into());
     body.revision = Some(revision);
 
     client
@@ -270,7 +274,11 @@ pub(crate) async fn start_processor(client: &DynamicClient, id: &str) -> Result<
                             message: format!("poll processor {id} run"),
                             source: Box::new(e),
                         })?;
-                let state = got.component.and_then(|c| c.state).unwrap_or_default();
+                let state = got
+                    .component
+                    .and_then(|c| c.state)
+                    .map(String::from)
+                    .unwrap_or_default();
                 if state == "RUNNING" {
                     Ok(Some(()))
                 } else {
@@ -282,16 +290,16 @@ pub(crate) async fn start_processor(client: &DynamicClient, id: &str) -> Result<
     .await
 }
 
-pub(crate) async fn start_input_port(client: &DynamicClient, id: &str) -> Result<()> {
+pub(crate) async fn start_input_port(client: &NifiClient, id: &str) -> Result<()> {
     start_port(client, id, PortKind::Input).await
 }
 
-pub(crate) async fn start_output_port(client: &DynamicClient, id: &str) -> Result<()> {
+pub(crate) async fn start_output_port(client: &NifiClient, id: &str) -> Result<()> {
     start_port(client, id, PortKind::Output).await
 }
 
-async fn start_port(client: &DynamicClient, id: &str, kind: PortKind) -> Result<()> {
-    // Fetch current revision — NiFi rejects stale revisions on PUT.
+async fn start_port(client: &NifiClient, id: &str, kind: PortKind) -> Result<()> {
+    // Fetch current revision. NiFi rejects stale revisions on PUT.
     let revision = match kind {
         PortKind::Input => {
             let current =
@@ -323,7 +331,7 @@ async fn start_port(client: &DynamicClient, id: &str, kind: PortKind) -> Result<
     };
 
     let mut body = types::PortRunStatusEntity::default();
-    body.state = Some("RUNNING".to_string());
+    body.state = Some("RUNNING".into());
     body.revision = Some(revision);
 
     match kind {
@@ -368,6 +376,7 @@ async fn start_port(client: &DynamicClient, id: &str, kind: PortKind) -> Result<
                         })?
                         .component
                         .and_then(|c| c.state)
+                        .map(String::from)
                         .unwrap_or_default(),
                     PortKind::Output => client
                         .outputports()
@@ -379,6 +388,7 @@ async fn start_port(client: &DynamicClient, id: &str, kind: PortKind) -> Result<
                         })?
                         .component
                         .and_then(|c| c.state)
+                        .map(String::from)
                         .unwrap_or_default(),
                 };
                 if state == "RUNNING" {

@@ -8,7 +8,7 @@ CERTS_DIR="$SCRIPT_DIR/certs"
 VERSIONS_TOML="$SCRIPT_DIR/../versions.toml"
 mkdir -p "$CERTS_DIR"
 
-# Remove any prior artifacts so regeneration is idempotent — keytool's
+# Remove any prior artifacts so regeneration is idempotent: keytool's
 # -importcert appends, so re-running against an existing truststore would
 # fail on a duplicate `ca` alias.
 rm -f "$CERTS_DIR"/*.p12 "$CERTS_DIR"/*.crt "$CERTS_DIR"/*.csr \

@@ -2,11 +2,9 @@
 //! `tokio::spawn` task on the multi-thread runtime and
 //! returns its `JoinHandle<()>`.
 //!
-//! Tasks 2–8 each add one function here; the store's `spawn_fetchers`
-//! calls them during startup and context switch.
+//! The store's `spawn_fetchers` calls them during startup and context switch.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
@@ -25,7 +23,7 @@ use crate::event::AppEvent;
 /// refresh or first-subscriber.
 ///
 /// `gated` marks endpoints whose fetch loops park when `subscriber_counter`
-/// reports zero. The gate runs at the top of each loop iteration — on
+/// reports zero. The gate runs at the top of each loop iteration: on
 /// `gated: false` endpoints the guard is a cheap constant check that
 /// always evaluates false, so always-on fetchers see no behavior change.
 pub(crate) struct FetchTaskConfig {
@@ -42,7 +40,7 @@ pub(crate) struct FetchTaskConfig {
 
 /// Spawns the controller_status fetch loop. Emits
 /// `AppEvent::ClusterUpdate(ClusterUpdate::ControllerStatus(..))` on
-/// every cycle — success or failure — so the store can preserve
+/// every cycle (success or failure) so the store can preserve
 /// `last_ok` via `EndpointState::apply`.
 pub(crate) fn spawn_controller_status(
     client: Arc<RwLock<NifiClient>>,
@@ -61,12 +59,9 @@ pub(crate) fn spawn_controller_status(
                 continue;
             }
             let t0 = Instant::now();
-            // Holding the read guard across the NiFi call is safe: the
-            // sole writer of `client` is the context-switch intent, which
-            // tears down this store before replacing the `NifiClient`.
             let result = {
-                let guard = client.read().await;
-                guard.controller_status().await
+                let client = client.read().await.clone();
+                client.controller_status().await
             };
             let duration = t0.elapsed();
             let meta = FetchMeta {
@@ -96,7 +91,7 @@ pub(crate) fn spawn_controller_status(
 
 /// Spawns the root_pg_status fetch loop. Emits
 /// `AppEvent::ClusterUpdate(ClusterUpdate::RootPgStatus(..))` on every
-/// cycle — success or failure — so the store can preserve `last_ok`
+/// cycle (success or failure) so the store can preserve `last_ok`
 /// via `EndpointState::apply`.
 pub(crate) fn spawn_root_pg_status(
     client: Arc<RwLock<NifiClient>>,
@@ -111,12 +106,9 @@ pub(crate) fn spawn_root_pg_status(
                 continue;
             }
             let t0 = Instant::now();
-            // Holding the read guard across the NiFi call is safe: the
-            // sole writer of `client` is the context-switch intent, which
-            // tears down this store before replacing the `NifiClient`.
             let result = {
-                let guard = client.read().await;
-                guard.root_pg_status().await
+                let client = client.read().await.clone();
+                client.root_pg_status().await
             };
             let duration = t0.elapsed();
             let meta = FetchMeta {
@@ -146,7 +138,7 @@ pub(crate) fn spawn_root_pg_status(
 
 /// Spawns the controller_services fetch loop. Emits
 /// `AppEvent::ClusterUpdate(ClusterUpdate::ControllerServices(..))` on
-/// every cycle — success or failure — so the store can preserve
+/// every cycle (success or failure) so the store can preserve
 /// `last_ok` via `EndpointState::apply`.
 pub(crate) fn spawn_controller_services(
     client: Arc<RwLock<NifiClient>>,
@@ -161,12 +153,9 @@ pub(crate) fn spawn_controller_services(
                 continue;
             }
             let t0 = Instant::now();
-            // Holding the read guard across the NiFi call is safe: the
-            // sole writer of `client` is the context-switch intent, which
-            // tears down this store before replacing the `NifiClient`.
             let result = {
-                let guard = client.read().await;
-                guard.controller_services_snapshot().await
+                let client = client.read().await.clone();
+                client.controller_services_snapshot().await
             };
             let duration = t0.elapsed();
             let meta = FetchMeta {
@@ -196,7 +185,7 @@ pub(crate) fn spawn_controller_services(
 
 /// Spawns the reporting_tasks fetch loop. Emits
 /// `AppEvent::ClusterUpdate(ClusterUpdate::ReportingTasks(..))` on
-/// every cycle — success or failure — so the store can preserve
+/// every cycle (success or failure) so the store can preserve
 /// `last_ok` via `EndpointState::apply`.
 pub(crate) fn spawn_reporting_tasks(
     client: Arc<RwLock<NifiClient>>,
@@ -212,8 +201,8 @@ pub(crate) fn spawn_reporting_tasks(
             }
             let t0 = Instant::now();
             let result = {
-                let guard = client.read().await;
-                guard.reporting_tasks_snapshot().await
+                let client = client.read().await.clone();
+                client.reporting_tasks_snapshot().await
             };
             let duration = t0.elapsed();
             let meta = FetchMeta {
@@ -237,20 +226,16 @@ pub(crate) fn spawn_reporting_tasks(
     })
 }
 
-/// Spawns the bulletins fetch loop. Cursor-aware: holds an
-/// `Arc<AtomicI64>` initialized from the ring's `last_id` at spawn time
-/// and advanced to `max(batch_id)` after each successful fetch. Emits
+/// Spawns the bulletins fetch loop. Emits
 /// `AppEvent::ClusterUpdate(ClusterUpdate::BulletinsDelta { result, meta })`
-/// on every cycle — the store merges successful batches into the
-/// cluster-owned `BulletinRing` and preserves `last_error` on failure.
+/// on every cycle.
 ///
-/// Sentinel: a cursor of `0` is treated as "unbounded" and sent as
-/// `after_id = None` to the server. NiFi bulletin ids are positive, so
-/// `0` can stand in for `None` without collision.
+/// Always reads the whole bulletin board. NiFi can filter by "after this id",
+/// but every node has its own id counter that starts again after a restart, so
+/// one cursor would hide bulletins. `BulletinRing::merge` drops the known ones.
 pub(crate) fn spawn_bulletins(
     client: Arc<RwLock<NifiClient>>,
     tx: mpsc::Sender<AppEvent>,
-    cursor: Arc<AtomicI64>,
     cfg: FetchTaskConfig,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -261,14 +246,9 @@ pub(crate) fn spawn_bulletins(
                 continue;
             }
             let t0 = Instant::now();
-            let after = cursor.load(Ordering::Relaxed);
-            let after_opt = if after > 0 { Some(after) } else { None };
-            // Holding the read guard across the NiFi call is safe: the
-            // sole writer of `client` is the context-switch intent, which
-            // tears down this store before replacing the `NifiClient`.
             let result = {
-                let guard = client.read().await;
-                guard.bulletin_board(after_opt, Some(1000)).await
+                let client = client.read().await.clone();
+                client.bulletin_board(None, Some(1000)).await
             };
             let duration = t0.elapsed();
             let meta = FetchMeta {
@@ -279,12 +259,7 @@ pub(crate) fn spawn_bulletins(
                 fetch_duration: duration,
                 next_interval,
             };
-            let mapped = result.map(|snap| {
-                if let Some(max) = snap.bulletins.iter().map(|b| b.id).max() {
-                    cursor.store(max.max(after), Ordering::Relaxed);
-                }
-                snap.bulletins
-            });
+            let mapped = result.map(|snap| snap.bulletins);
             if tx
                 .send(AppEvent::ClusterUpdate(ClusterUpdate::BulletinsDelta {
                     result: mapped,
@@ -306,11 +281,11 @@ pub(crate) fn spawn_bulletins(
 /// Spawns the system_diagnostics fetch loop. Calls
 /// `system_diagnostics(nodewise=true)` first and transparently falls back
 /// to `system_diagnostics(nodewise=false)` (cluster-aggregate only) when
-/// the nodewise variant fails — older NiFi versions and a handful of
+/// the nodewise variant fails: older NiFi versions and a handful of
 /// misconfigured clusters reject the nodewise query but still serve the
 /// aggregate. Emits
 /// `AppEvent::ClusterUpdate(ClusterUpdate::SystemDiagnostics(..))` on
-/// every cycle — success or failure — so `EndpointState::apply` can
+/// every cycle (success or failure) so `EndpointState::apply` can
 /// preserve `last_ok`.
 ///
 /// Fallback is **silent-ish**: it logs a `tracing::warn!` on each
@@ -337,26 +312,23 @@ pub(crate) fn spawn_system_diagnostics(
                 continue;
             }
             let t0 = Instant::now();
-            // Holding the read guard across the NiFi call is safe: the
-            // sole writer of `client` is the context-switch intent, which
-            // tears down this store before replacing the `NifiClient`.
             let (result, used_nodewise) = {
-                let guard = client.read().await;
-                match guard.system_diagnostics(true).await {
+                let client = client.read().await.clone();
+                match client.system_diagnostics(true).await {
                     Ok(snap) => (Ok(snap), Some(true)),
                     Err(nodewise_err) => {
-                        tracing::warn!(
+                        tracing::debug!(
                             error = %nodewise_err,
-                            "system_diagnostics(nodewise=true) failed; falling back to aggregate"
+                            "system_diagnostics(nodewise=true) failed, trying aggregate"
                         );
-                        match guard.system_diagnostics(false).await {
+                        match client.system_diagnostics(false).await {
                             Ok(snap) => (Ok(snap), Some(false)),
                             Err(agg_err) => {
                                 tracing::warn!(
                                     error = %agg_err,
                                     "system_diagnostics aggregate fallback also failed"
                                 );
-                                // Propagate the nodewise error — it is
+                                // Propagate the nodewise error: it is
                                 // the root cause for most operators.
                                 (Err(nodewise_err), None)
                             }
@@ -364,9 +336,7 @@ pub(crate) fn spawn_system_diagnostics(
                     }
                 }
             };
-            // Log once per transition, not once per tick. This replaces
-            // the pre-Task-8 banner shown via
-            // `OverviewPayload::SystemDiagFallback`.
+            // Log once per transition, not once per tick.
             if let Some(nodewise) = used_nodewise
                 && last_nodewise != Some(nodewise)
             {
@@ -401,8 +371,8 @@ pub(crate) fn spawn_system_diagnostics(
 }
 
 /// Spawns the about fetch loop. Emits
-/// `AppEvent::ClusterUpdate(ClusterUpdate::About(..))` on every cycle —
-/// success or failure — so `EndpointState::apply` can preserve
+/// `AppEvent::ClusterUpdate(ClusterUpdate::About(..))` on every cycle,
+/// success or failure, so `EndpointState::apply` can preserve
 /// `last_ok`. `about` is slow-moving (NiFi version) so the default
 /// cadence is 5 minutes.
 pub(crate) fn spawn_about(
@@ -418,12 +388,9 @@ pub(crate) fn spawn_about(
                 continue;
             }
             let t0 = Instant::now();
-            // Holding the read guard across the NiFi call is safe: the
-            // sole writer of `client` is the context-switch intent, which
-            // tears down this store before replacing the `NifiClient`.
             let result = {
-                let guard = client.read().await;
-                guard.about().await
+                let client = client.read().await.clone();
+                client.about().await
             };
             let duration = t0.elapsed();
             let meta = FetchMeta {
@@ -448,7 +415,7 @@ pub(crate) fn spawn_about(
 
 /// Spawns the connections-by-PG fan-out fetch loop. Unlike the other
 /// per-endpoint fetchers this one consumes a `watch::Receiver<Vec<String>>`
-/// published by `ClusterStore::publish_pg_ids` — the list is rebuilt each
+/// published by `ClusterStore::publish_pg_ids`. The list is rebuilt each
 /// time `RootPgStatus` succeeds. Emits one
 /// `AppEvent::ClusterUpdate(ClusterUpdate::Connections { .. })` per PG on
 /// every cycle (success or failure).
@@ -471,8 +438,8 @@ pub(crate) fn spawn_connections_by_pg(
         loop {
             if cfg.gated && !subscribers_present(&cfg.subscriber_counter) {
                 // Park until a subscriber arrives or a force refresh.
-                // Distinct from the three-way select! at the loop bottom
-                // — the select wakes on arbitrary force events *while*
+                // Distinct from the three-way select! at the loop bottom:
+                // that select wakes on arbitrary force events *while*
                 // subscribers are present; this gate wakes specifically
                 // on the 0→1 `notify_one` issued by `subscribe`.
                 cfg.force.notified().await;
@@ -481,7 +448,7 @@ pub(crate) fn spawn_connections_by_pg(
             let pg_ids = pg_ids_rx.borrow_and_update().clone();
             if pg_ids.is_empty() {
                 // No PGs known yet (or the flow has none). Wait for a
-                // publish or a force notify — but also respect the
+                // publish or a force notify, but also respect the
                 // sleep timer so we don't spin forever if RootPgStatus
                 // stalls.
                 tokio::select! {
@@ -495,7 +462,7 @@ pub(crate) fn spawn_connections_by_pg(
             let t0 = Instant::now();
             let results = run_parallel(&client, &pg_ids, cfg.batch_concurrency).await;
             let duration = t0.elapsed();
-            // Per-PG `next_interval` mirrors the base cadence — each PG
+            // Per-PG `next_interval` mirrors the base cadence: each PG
             // fetch is cheap and independent, so we don't back off on
             // single-PG slowness. Still, feed the observed `duration`
             // into the adaptive formula so a slow cluster backs the
@@ -532,12 +499,12 @@ pub(crate) fn spawn_connections_by_pg(
 
 /// Spawns the cluster-nodes fetch loop. Emits
 /// `AppEvent::ClusterUpdate(ClusterUpdate::ClusterNodes(..))` on every
-/// cycle — success or failure — so `EndpointState::apply` can preserve
+/// cycle (success or failure) so `EndpointState::apply` can preserve
 /// `last_ok`.
 ///
 /// Standalone NiFi returns HTTP 409 for `/controller/cluster`. This
 /// fetcher recognizes that specific case and emits an empty-rows
-/// `Ok(ClusterNodesSnapshot)` rather than a failure — the 409 is the
+/// `Ok(ClusterNodesSnapshot)` rather than a failure: the 409 is the
 /// expected steady state on a non-clustered server. The fetcher logs
 /// the standalone detection once (at `info`) and then stays silent.
 pub(crate) fn spawn_cluster_nodes(
@@ -555,8 +522,8 @@ pub(crate) fn spawn_cluster_nodes(
             }
             let t0 = Instant::now();
             let raw = {
-                let guard = client.read().await;
-                guard.cluster_nodes().await
+                let client = client.read().await.clone();
+                client.cluster_nodes().await
             };
             let result = match raw {
                 Ok(snap) => Ok(snap),
@@ -597,73 +564,57 @@ pub(crate) fn spawn_cluster_nodes(
     })
 }
 
-/// Detect the standalone-NiFi shape on `/controller/cluster`. NiFi
-/// emits a 409 with a body of "Only a node connected to a cluster can
-/// process the request." for non-clustered servers, but
-/// `nifi-rust-client` 0.11.0 maps that response to a `NifiError::NotFound`
-/// (the debug repr never contains the literal "409"). We match on either
-/// the explicit `NotClustered` / `409` variant — for forward compatibility
-/// with future client releases — or the canonical message text.
-///
-/// Matches on the debug representation of the source error (the error
-/// type is boxed via `NifiLensError::ClusterNodesFailed.source`). Conservative
-/// — if the shape changes across nifi-rust-client versions this falls
-/// back to the generic failure path and the endpoint shows as `Failed`,
-/// which is safe.
+/// Detect the answer of a standalone NiFi to `/controller/cluster`: HTTP 409
+/// with the message "Only a node connected to a cluster can process the
+/// request.". The message is also checked on its own, because some versions send
+/// it with another status.
 fn error_is_standalone_409(err: &NifiLensError) -> bool {
-    let debug_repr = format!("{err:?}");
-    debug_repr.contains("409")
-        || debug_repr.contains("NotClustered")
-        || debug_repr.contains("Only a node connected to a cluster")
+    let NifiLensError::ClusterNodesFailed { source, .. } = err else {
+        return false;
+    };
+    match source.downcast_ref::<nifi_rust_client::NifiError>() {
+        Some(nifi_rust_client::NifiError::Conflict { .. }) => true,
+        Some(err) => err
+            .to_string()
+            .contains("Only a node connected to a cluster"),
+        None => false,
+    }
 }
 
 #[cfg(test)]
 mod standalone_409_tests {
     use super::*;
+    use nifi_rust_client::NifiError;
 
-    /// Construct a `NifiLensError::ClusterNodesFailed` whose source's
-    /// debug repr contains the given substring. This mimics the shape the
-    /// real fetcher sees from `nifi-rust-client`.
-    fn err_with_debug(substring: &str) -> NifiLensError {
-        // A simple error wrapper whose Debug impl emits the substring.
-        #[derive(Debug)]
-        struct StubError(String);
-        impl std::fmt::Display for StubError {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                write!(f, "{}", self.0)
-            }
-        }
-        impl std::error::Error for StubError {}
+    fn cluster_nodes_failed(source: NifiError) -> NifiLensError {
         NifiLensError::ClusterNodesFailed {
             context: "test".into(),
-            source: Box::new(StubError(substring.to_string())),
+            source: Box::new(source),
         }
     }
 
     #[test]
-    fn matches_literal_409() {
-        let err = err_with_debug("HTTP 409 Conflict");
+    fn conflict_is_standalone() {
+        let err = cluster_nodes_failed(NifiError::Conflict {
+            message: "Only a node connected to a cluster can process the request.".into(),
+        });
         assert!(error_is_standalone_409(&err));
     }
 
     #[test]
-    fn matches_not_clustered_variant_name() {
-        let err = err_with_debug("NotClustered");
+    fn the_message_is_enough_with_another_status() {
+        let err = cluster_nodes_failed(NifiError::NotFound {
+            message: "Only a node connected to a cluster can process the request.".into(),
+        });
         assert!(error_is_standalone_409(&err));
     }
 
     #[test]
-    fn matches_canonical_message_text() {
-        // Exact text NiFi 2.6.0 returns; nifi-rust-client 0.11.0 maps
-        // this to `NotFound` (no 409 in repr) so the message-text matcher
-        // is the only path that catches it.
-        let err = err_with_debug("Only a node connected to a cluster can process this request.");
-        assert!(error_is_standalone_409(&err));
-    }
-
-    #[test]
-    fn does_not_match_unrelated_error() {
-        let err = err_with_debug("connection refused");
+    fn a_409_in_the_text_of_another_error_is_not_standalone() {
+        let err = cluster_nodes_failed(NifiError::Api {
+            status: 502,
+            message: "cannot connect to https://nifi:9409".into(),
+        });
         assert!(!error_is_standalone_409(&err));
     }
 }
@@ -673,9 +624,8 @@ mod map_res_tests {
     use super::*;
 
     #[test]
-    #[allow(clippy::field_reassign_with_default)]
     fn map_res_remote_input_port_destination_uses_group_id() {
-        use nifi_rust_client::dynamic::types::{ConnectionEntity, ConnectionsEntity};
+        use nifi_rust_client::types::{ConnectionEntity, ConnectionsEntity};
         let mut entity = ConnectionEntity::default();
         entity.id = Some("conn-1".into());
         entity.source_id = Some("proc-1".into());
@@ -697,9 +647,8 @@ mod map_res_tests {
     }
 
     #[test]
-    #[allow(clippy::field_reassign_with_default)]
     fn map_res_remote_output_port_source_uses_group_id() {
-        use nifi_rust_client::dynamic::types::{ConnectionEntity, ConnectionsEntity};
+        use nifi_rust_client::types::{ConnectionEntity, ConnectionsEntity};
         let mut entity = ConnectionEntity::default();
         entity.id = Some("conn-2".into());
         entity.source_id = Some("port-uuid-not-rpg".into());
@@ -723,7 +672,7 @@ mod map_res_tests {
 
 /// Fan-out fetch: one `/process-groups/{id}/connections` call per PG,
 /// executed concurrently with at most `concurrency` in-flight requests.
-/// Per-PG errors are passed through — the caller
+/// Per-PG errors are passed through: the caller
 /// (`spawn_connections_by_pg`) emits them as `ClusterUpdate::Connections`
 /// so `EndpointState::apply` can preserve `last_ok`. The downstream
 /// receiver applies updates per-PG independently, so output order
@@ -734,12 +683,12 @@ async fn run_parallel(
     concurrency: usize,
 ) -> Vec<(String, Result<ConnectionEndpoints, NifiLensError>)> {
     use futures::stream::{self, StreamExt};
-    let guard = client.read().await;
-    let context = guard.context_name().to_string();
+    let client = client.read().await.clone();
+    let context = client.context_name().to_string();
     let concurrency = concurrency.max(1);
     // `ProcessGroups<'_>` is non-Copy and non-Clone, so we cannot move
     // a single accessor into each fan-out future. Each future borrows
-    // its own accessor from the held guard — the guard outlives the
+    // its own accessor from the client, which outlives the
     // stream, so the borrow is sound.
     // `.cloned()` is required (not redundant): without it the closure
     // takes `&String` and the resulting async block borrows the
@@ -747,7 +696,7 @@ async fn run_parallel(
     // surrounding `tokio::spawn` future.
     #[allow(clippy::redundant_iter_cloned)]
     let stream = stream::iter(pg_ids.iter().cloned().map(|pg_id| {
-        let pgs = guard.processgroups();
+        let pgs = client.processgroups();
         let ctx = context.clone();
         async move {
             let res = pgs.get_connections(&pg_id).await;
@@ -762,7 +711,7 @@ async fn run_parallel(
 }
 
 /// Collapse the raw `ConnectionsEntity` DTO into a
-/// `ConnectionEndpoints` row — a `HashMap<conn_id, ConnectionEndpointIds>`
+/// `ConnectionEndpoints` row: a `HashMap<conn_id, ConnectionEndpointIds>`
 /// that the Browser reducer merges into the arena. Connections
 /// missing an id are dropped; empty DTOs produce an empty map.
 ///
@@ -776,7 +725,7 @@ async fn run_parallel(
 fn map_res(
     context: &str,
     pg_id: &str,
-    res: Result<nifi_rust_client::dynamic::types::ConnectionsEntity, nifi_rust_client::NifiError>,
+    res: Result<nifi_rust_client::types::ConnectionsEntity, nifi_rust_client::NifiError>,
 ) -> Result<ConnectionEndpoints, NifiLensError> {
     match res {
         Ok(conns_entity) => {
@@ -788,7 +737,7 @@ fn map_res(
                 // REMOTE_*_PORT endpoints: the port UUID itself is not an arena entry;
                 // the parent RPG's UUID lives in `*_group_id`, so we substitute that
                 // for `BrowserState::resolve_id` to match the RPG arena row.
-                let source_id = if entity.source_type == "REMOTE_OUTPUT_PORT" {
+                let source_id = if entity.source_type.as_str() == "REMOTE_OUTPUT_PORT" {
                     entity
                         .source_group_id
                         .clone()
@@ -796,7 +745,7 @@ fn map_res(
                 } else {
                     entity.source_id.clone().unwrap_or_default()
                 };
-                let destination_id = if entity.destination_type == "REMOTE_INPUT_PORT" {
+                let destination_id = if entity.destination_type.as_str() == "REMOTE_INPUT_PORT" {
                     entity
                         .destination_group_id
                         .clone()
@@ -842,7 +791,7 @@ use crate::client::tls_cert::probe_all;
 /// back to the bound `base_url` when the cluster list is empty
 /// (standalone NiFi / pre-first-fetch).
 ///
-/// Always emits `Ok(TlsCertsSnapshot)` — per-node failures are
+/// Always emits `Ok(TlsCertsSnapshot)`: per-node failures are
 /// per-entry inside the snapshot. Non-HTTPS base URLs skip probing
 /// entirely (empty snapshot) with a one-time `info` log.
 pub(crate) fn spawn_tls_certs(
@@ -942,13 +891,13 @@ pub(crate) fn spawn_version_control(
             }
 
             let t0 = Instant::now();
-            // version_information_batch never returns Err — per-PG
+            // version_information_batch never returns Err: per-PG
             // failures are logged and omitted. The Result wrapper exists
             // so this fetcher's variant matches the rest of the cluster
             // store's "preserve last_ok on failure" contract.
             let map = {
-                let guard = client.read().await;
-                guard
+                let client = client.read().await.clone();
+                client
                     .version_information_batch(&pg_ids, cfg.batch_concurrency)
                     .await
             };
@@ -1014,13 +963,13 @@ pub(crate) fn spawn_parameter_context_bindings(
             }
 
             let t0 = Instant::now();
-            // `parameter_context_bindings_batch` never returns `Err` —
+            // `parameter_context_bindings_batch` never returns `Err`,
             // per-PG failures are logged and omitted. The `Result` wrapper
             // exists so this fetcher's variant matches the rest of the
             // cluster store's "preserve last_ok on failure" contract.
             let map = {
-                let guard = client.read().await;
-                guard
+                let client = client.read().await.clone();
+                client
                     .parameter_context_bindings_batch(&pg_ids, cfg.batch_concurrency)
                     .await
             };
@@ -1092,9 +1041,9 @@ mod parameter_context_bindings_fetcher_tests {
 
         let inner = nifi_rust_client::NifiClientBuilder::new(&server.uri())
             .expect("builder")
-            .build_dynamic()
-            .expect("dynamic client");
-        inner.detect_version().await.expect("detect_version");
+            .build()
+            .expect("client");
+        inner.server_version().await.expect("server_version");
         let version = semver::Version::parse("2.6.0").expect("parse");
         NifiClient::from_parts(inner, "test", version)
     }
@@ -1178,7 +1127,7 @@ mod parameter_context_bindings_fetcher_tests {
         let client = test_client(&server).await;
         let client = Arc::new(RwLock::new(client));
         let (tx, mut rx) = mpsc::channel::<AppEvent>(16);
-        // Publish an empty PG list — fetcher should wait.
+        // Publish an empty PG list: fetcher should wait.
         let (_pg_ids_tx, pg_ids_rx) = watch::channel::<Vec<String>>(Vec::new());
         let cfg = FetchTaskConfig {
             base_interval: Duration::from_millis(50),
@@ -1213,7 +1162,7 @@ mod parameter_context_bindings_fetcher_tests {
     /// task and `tokio::time::timeout` (paused time means timeouts never
     /// fire unless every awaiter advances time in lock-step). Real-clock
     /// gives a deterministic-enough test at the cost of a small wall-clock
-    /// budget (~250ms) — acceptable per AGENTS.md test-style guidance.
+    /// budget (~250ms): acceptable per AGENTS.md test-style guidance.
     #[tokio::test(flavor = "current_thread")]
     async fn gated_fetcher_parks_until_subscriber_arrives_and_aborts_cleanly() {
         let server = MockServer::start().await;
@@ -1245,7 +1194,7 @@ mod parameter_context_bindings_fetcher_tests {
 
         let handle = spawn_parameter_context_bindings(client, tx, pg_ids_rx, cfg);
 
-        // Step 1: gated, no subscribers — fetcher must park on
+        // Step 1: gated, no subscribers: fetcher must park on
         // `force.notified()`. Wait well past one base_interval and
         // verify nothing arrives.
         let parked = tokio::time::timeout(Duration::from_millis(150), rx.recv()).await;
@@ -1275,7 +1224,7 @@ mod parameter_context_bindings_fetcher_tests {
         // tick that may have raced ahead, then verify the channel
         // goes silent. With a 50ms base_interval the fetcher can
         // emit one more event between the Step-2 receive and the
-        // abort taking effect — drain race-buffered items, then
+        // abort taking effect: drain race-buffered items, then
         // wait past several intervals to prove no NEW events.
         handle.abort();
         // Yield + small wait so the abort takes effect before we
@@ -1287,7 +1236,7 @@ mod parameter_context_bindings_fetcher_tests {
             // drain race-buffered events from the post-Step-2 tick
         }
         // Now verify the channel stays silent well past several
-        // intervals — proving the fetcher is truly gone. (After
+        // intervals: proving the fetcher is truly gone. (After
         // abort, the task's sender clone is dropped and `recv()`
         // would return `Ok(None)`, so use a short timeout window.)
         let after_abort = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await;

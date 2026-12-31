@@ -1,6 +1,5 @@
 ---
 source: src/view/tracer/modal/mod.rs
-assertion_line: 508
 expression: terminal.backend().buffer()
 ---
 Buffer {
@@ -55,7 +54,7 @@ Buffer {
         x: 99, y: 7, fg: Cyan, bg: Reset, underline: Reset, modifier: BOLD,
         x: 1, y: 8, fg: DarkGray, bg: Reset, underline: Reset, modifier: NONE,
         x: 8, y: 8, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
-        x: 11, y: 8, fg: Reset, bg: Reset, underline: Reset, modifier: REVERSED,
+        x: 11, y: 8, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD | UNDERLINED | REVERSED,
         x: 16, y: 8, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 99, y: 8, fg: Cyan, bg: Reset, underline: Reset, modifier: BOLD,
         x: 1, y: 9, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,

@@ -7,7 +7,7 @@
 //!   4. Look up the port mapping by name and wire a local processor's
 //!      output to it (REMOTE_INPUT_PORT connection)
 //!
-//! Patterns follow the proven `fixture::remote` module — same target URI,
+//! Patterns follow the proven `fixture::remote` module, same target URI,
 //! same DTO construction style, same /run-status endpoint for transitioning
 //! to TRANSMITTING. The new piece is `connect_processor_to_remote_input_port`,
 //! which discovers the per-port mapping IDs from the RPG entity after
@@ -16,21 +16,21 @@
 use std::time::Duration;
 
 use nifi_rust_client::NifiError;
-use nifi_rust_client::dynamic::{DynamicClient, types};
+use nifi_rust_client::{NifiClient, types};
 
 use crate::entities::make_connection;
 use crate::error::{Result, SeederError};
 use crate::state::poll_until;
 
 /// Hostname:port of the floor NiFi inside the docker compose network.
-/// Both clusters' fixtures use this URL — the floor exposes S2S and lists
+/// Both clusters' fixtures use this URL. The floor exposes S2S and lists
 /// every input port in its flow as a remote-discoverable port.
 pub const REMOTE_TARGET_URI: &str = "https://nifi-2-6-0:8443/nifi";
 
 /// POST a new RPG under `parent_pg_id` targeting the floor NiFi's S2S
 /// endpoint.
 pub async fn create_remote_process_group(
-    client: &DynamicClient,
+    client: &NifiClient,
     parent_pg_id: &str,
     name: &str,
 ) -> Result<String> {
@@ -53,11 +53,11 @@ pub async fn create_remote_process_group(
 }
 
 /// PUT `/remote-process-groups/{id}/run-status` to transition the RPG to
-/// TRANSMITTING. Fetches a fresh revision first — NiFi may have advanced
+/// TRANSMITTING. Fetches a fresh revision first: NiFi may have advanced
 /// the version counter during the target-side handshake that occurs after
 /// `create_remote_process_group` returns, so a hardcoded `0` would cause a
 /// 400 "not the most up-to-date revision" error.
-pub async fn set_rpg_transmitting(client: &DynamicClient, rpg_id: &str) -> Result<()> {
+pub async fn set_rpg_transmitting(client: &NifiClient, rpg_id: &str) -> Result<()> {
     let entity = client
         .remoteprocessgroups()
         .get_remote_process_group(rpg_id)
@@ -77,11 +77,7 @@ pub async fn set_rpg_transmitting(client: &DynamicClient, rpg_id: &str) -> Resul
 
     let mut body = types::RemotePortRunStatusEntity::default();
     body.revision = Some(revision);
-    body.state = Some(
-        types::RemotePortRunStatusEntityState::Transmitting
-            .as_str()
-            .to_string(),
-    );
+    body.state = Some(types::RemotePortRunStatusEntityState::Transmitting);
 
     client
         .remoteprocessgroups()
@@ -99,7 +95,7 @@ pub async fn set_rpg_transmitting(client: &DynamicClient, rpg_id: &str) -> Resul
 /// after the RPG is created; the `component.contents.input_ports` list is
 /// initially empty and populates once the target's flow has been queried.
 pub async fn wait_for_remote_input_ports(
-    client: &DynamicClient,
+    client: &NifiClient,
     rpg_id: &str,
     timeout: Duration,
 ) -> Result<()> {
@@ -137,7 +133,7 @@ pub async fn wait_for_remote_input_ports(
 /// port on the given RPG. Discovers the per-port mapping ID by matching
 /// the `name` field of each entry in `component.contents.input_ports`.
 pub async fn connect_processor_to_remote_input_port(
-    client: &DynamicClient,
+    client: &NifiClient,
     parent_pg_id: &str,
     src_processor_id: &str,
     rpg_id: &str,
@@ -188,7 +184,7 @@ pub async fn connect_processor_to_remote_input_port(
     // On clustered NiFi, the RPG's port mapping has been discovered on the
     // node that processed our preceding GET, but the coordinator's replicated
     // create_connection POST may hit another node before that node has
-    // replicated the RPG state — yielding a 409 "Unable to find the specified
+    // replicated the RPG state, yielding a 409 "Unable to find the specified
     // destination". Retry the POST briefly to absorb the propagation window.
     const MAX_ATTEMPTS: u32 = 10;
     const BACKOFF: Duration = Duration::from_secs(1);

@@ -1,7 +1,7 @@
 //! Wiremock tests: overview client wrappers.
 
 use nifi_lens::client::NifiClient;
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -33,7 +33,6 @@ fn ctx(url: String) -> ResolvedContext {
             username: "admin".into(),
             password: "anything".into(),
         },
-        version_strategy: VersionStrategy::Closest,
         insecure_tls: true,
         ca_cert_path: None,
         proxied_entities_chain: None,
@@ -262,7 +261,7 @@ async fn bulletin_board_synthesizes_iso_from_legacy_time_only() {
     );
     // Shape: YYYY-MM-DDTHH:MM:SS.mmmZ (24 chars).
     assert_eq!(iso.len(), 24, "expected 24-char ISO-8601; got {iso:?}");
-    // `timestamp_human` is preserved verbatim — downstream code may rely
+    // `timestamp_human` is preserved verbatim: downstream code may rely
     // on the raw server string for display fallbacks.
     assert_eq!(board.bulletins[0].timestamp_human, "12:13:58 UTC");
 }

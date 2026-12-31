@@ -1,6 +1,5 @@
 ---
 source: src/view/tracer/modal/mod.rs
-assertion_line: 702
 expression: terminal.backend().buffer()
 ---
 Buffer {
@@ -26,7 +25,7 @@ Buffer {
         "┃                                                                                                  ┃",
         "┃                                                                                                  ┃",
         "┃                                                                                                  ┃",
-        "┃parquet truncated at 64 MiB — raise [tracer.ceiling] tabular or use "s" to save                   ┃",
+        "┃parquet truncated at 64 MiB, raise [tracer.ceiling] tabular or use "s" to save                    ┃",
         "┃                                                                                                  ┃",
         "┃[Tab] switch · [/] find · [c] copy · [s] save · [Esc] close                                       ┃",
         "┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛",
@@ -82,7 +81,7 @@ Buffer {
         x: 1, y: 19, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 99, y: 19, fg: Cyan, bg: Reset, underline: Reset, modifier: BOLD,
         x: 1, y: 20, fg: DarkGray, bg: Reset, underline: Reset, modifier: NONE,
-        x: 80, y: 20, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 79, y: 20, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 99, y: 20, fg: Cyan, bg: Reset, underline: Reset, modifier: BOLD,
         x: 1, y: 21, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 99, y: 21, fg: Cyan, bg: Reset, underline: Reset, modifier: BOLD,

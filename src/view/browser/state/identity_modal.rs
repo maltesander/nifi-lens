@@ -18,12 +18,12 @@ pub struct IdentityGrant {
     pub resource: String,
     /// Resolved bucket for grouped rendering.
     pub bucket: ResourceBucket,
-    /// `Direct` or `ViaGroup(group_identity)` — the latter for users
+    /// `Direct` or `ViaGroup(group_identity)`, the latter for users
     /// only (since users inherit from groups).
     pub source: GrantSource,
 }
 
-/// Render bucket for the drill-in modal — resources with a known
+/// Render bucket for the drill-in modal, resources with a known
 /// kind segment land in their own section; everything else is `Global`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResourceBucket {
@@ -55,7 +55,7 @@ pub(crate) const BUCKET_ORDER: &[ResourceBucket] = &[
     ResourceBucket::Global,
 ];
 
-/// How an identity gained a grant — directly, or via group membership.
+/// How an identity gained a grant, directly, or via group membership.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GrantSource {
     Direct,
@@ -142,6 +142,80 @@ fn resource_axis_segment(resource: &str) -> &'static str {
     }
 }
 
+// ── Modal state ──────────────────────────────────────────────────────────────
+
+use crate::widget::scroll::CursoredScrollState;
+use crate::widget::search::SearchState;
+
+/// Drill-in identity modal lifecycle state.
+#[derive(Debug, Clone)]
+pub struct IdentityModalState {
+    pub identity_id: String,
+    pub kind: IdentityKind,
+    pub identity: String,
+    pub status: IdentityStatus,
+    pub grants: Vec<IdentityGrant>,
+    pub group_memberships: Vec<String>,
+    pub scroll: CursoredScrollState,
+    /// `Some` while the user is typing or after pressing Enter to
+    /// commit. Mirrors the access-modal lifecycle.
+    pub search: Option<SearchState>,
+}
+
+/// Lifecycle status of the `IdentityModalState`.
+#[derive(Debug, Clone)]
+pub enum IdentityStatus {
+    Loading,
+    Loaded,
+    Failed(String),
+}
+
+impl IdentityModalState {
+    /// Create a new `IdentityModalState` in `Loading` status.
+    pub fn pending(kind: IdentityKind, identity_id: String, identity: String) -> Self {
+        Self {
+            identity_id,
+            kind,
+            identity,
+            status: IdentityStatus::Loading,
+            grants: Vec::new(),
+            group_memberships: Vec::new(),
+            scroll: CursoredScrollState::default(),
+            search: None,
+        }
+    }
+
+    /// Flat searchable body for `/`-search. One line per grant in
+    /// `self.grants` order (sorted by bucket in `apply_fetch`), so a
+    /// `MatchSpan { line_idx, .. }` indexes directly into both
+    /// `self.grants` AND the rendered resource path (no prefix
+    /// offset). Users searching by axis can use the resource-path
+    /// segments NiFi already encodes (`/data/`, `/operate/`,
+    /// `/policies/`), those are more precise than a derived label.
+    pub fn searchable_body(&self) -> String {
+        let mut lines: Vec<String> = Vec::with_capacity(self.grants.len());
+        for grant in &self.grants {
+            lines.push(grant.resource.clone());
+        }
+        lines.join("\n")
+    }
+
+    /// Apply a successful fetch result, transitioning to `Loaded`.
+    pub fn apply_fetch(&mut self, result: crate::client::access::IdentityFetchResult) {
+        self.identity = result.identity;
+        self.grants = result.grants;
+        self.group_memberships = result.group_memberships;
+        self.status = IdentityStatus::Loaded;
+        self.grants.sort_by_key(|g| {
+            BUCKET_ORDER
+                .iter()
+                .position(|b| *b == g.bucket)
+                .unwrap_or(usize::MAX)
+        });
+        self.scroll.clamp_to_content(self.grants.len());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,124 +279,5 @@ mod tests {
             Some(Axis::ViewData),
             "/provenance-data/* must resolve to ViewData (same axis as /data/*)"
         );
-    }
-}
-
-// ── Modal state ──────────────────────────────────────────────────────────────
-
-use crate::widget::scroll::CursoredScrollState;
-use crate::widget::search::SearchState;
-
-/// Drill-in identity modal lifecycle state.
-#[derive(Debug, Clone)]
-pub struct IdentityModalState {
-    pub identity_id: String,
-    pub kind: IdentityKind,
-    pub identity: String,
-    pub status: IdentityStatus,
-    pub grants: Vec<IdentityGrant>,
-    pub group_memberships: Vec<String>,
-    pub scroll: CursoredScrollState,
-    /// `Some` while the user is typing or after pressing Enter to
-    /// commit. Mirrors the access-modal lifecycle.
-    pub search: Option<SearchState>,
-}
-
-/// Lifecycle status of the `IdentityModalState`.
-#[derive(Debug, Clone)]
-pub enum IdentityStatus {
-    Loading,
-    Loaded,
-    Failed(String),
-}
-
-impl IdentityModalState {
-    /// Create a new `IdentityModalState` in `Loading` status.
-    pub fn pending(kind: IdentityKind, identity_id: String, identity: String) -> Self {
-        Self {
-            identity_id,
-            kind,
-            identity,
-            status: IdentityStatus::Loading,
-            grants: Vec::new(),
-            group_memberships: Vec::new(),
-            scroll: CursoredScrollState::default(),
-            search: None,
-        }
-    }
-
-    /// Flat searchable body for `/`-search. One line per grant in
-    /// `self.grants` order (sorted by bucket in `apply_fetch`), so a
-    /// `MatchSpan { line_idx, .. }` indexes directly into both
-    /// `self.grants` AND the rendered resource path (no prefix
-    /// offset). Users searching by axis can use the resource-path
-    /// segments NiFi already encodes (`/data/`, `/operate/`,
-    /// `/policies/`) — those are more precise than a derived label.
-    pub fn searchable_body(&self) -> String {
-        let mut lines: Vec<String> = Vec::with_capacity(self.grants.len());
-        for grant in &self.grants {
-            lines.push(grant.resource.clone());
-        }
-        lines.join("\n")
-    }
-
-    /// Apply a successful fetch result, transitioning to `Loaded`.
-    pub fn apply_fetch(&mut self, result: crate::client::access::IdentityFetchResult) {
-        self.identity = result.identity;
-        self.grants = result.grants;
-        self.group_memberships = result.group_memberships;
-        self.status = IdentityStatus::Loaded;
-        self.grants.sort_by_key(|g| {
-            BUCKET_ORDER
-                .iter()
-                .position(|b| *b == g.bucket)
-                .unwrap_or(usize::MAX)
-        });
-        self.scroll.clamp_to_content(self.grants.len());
-    }
-
-    /// Group grants by `ResourceBucket` in the canonical bucket order.
-    /// Sections with no grants are omitted.
-    pub fn grouped_by_bucket(&self) -> Vec<(ResourceBucket, Vec<&IdentityGrant>)> {
-        BUCKET_ORDER
-            .iter()
-            .filter_map(|bucket| {
-                let group: Vec<&IdentityGrant> =
-                    self.grants.iter().filter(|g| g.bucket == *bucket).collect();
-                if group.is_empty() {
-                    None
-                } else {
-                    Some((*bucket, group))
-                }
-            })
-            .collect()
-    }
-}
-
-#[cfg(test)]
-mod identity_state_tests {
-    use super::*;
-
-    fn grant(resource: &str, action: &str, bucket: ResourceBucket) -> IdentityGrant {
-        IdentityGrant {
-            axis: axis_from_action_and_resource(action, resource),
-            resource: resource.into(),
-            bucket,
-            source: GrantSource::Direct,
-        }
-    }
-
-    #[test]
-    fn grouped_by_bucket_preserves_canonical_order() {
-        let mut s = IdentityModalState::pending(IdentityKind::User, "u1".into(), "alice".into());
-        s.grants = vec![
-            grant("/flow", "read", ResourceBucket::Global),
-            grant("/processors/abc", "read", ResourceBucket::Processors),
-            grant("/process-groups/x", "read", ResourceBucket::ProcessGroups),
-        ];
-        let groups = s.grouped_by_bucket();
-        assert_eq!(groups[0].0, ResourceBucket::ProcessGroups);
-        assert_eq!(groups[1].0, ResourceBucket::Processors);
-        assert_eq!(groups[2].0, ResourceBucket::Global);
     }
 }

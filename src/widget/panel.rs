@@ -43,7 +43,7 @@ impl<'a> Panel<'a> {
         self
     }
 
-    /// Use a rounded border instead of plain. Composes with `focused` —
+    /// Use a rounded border instead of plain. Composes with `focused`,
     /// thick + rounded is unusual but valid. Goto-menu-style popovers
     /// use this to look softer than the structural panes around them.
     pub fn rounded(mut self) -> Self {

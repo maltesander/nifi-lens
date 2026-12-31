@@ -101,7 +101,6 @@ fn open_in_browser_target_switches_tab_and_expands_ancestors() {
     // Jump to "upd".
     let outcome = Ok(crate::event::IntentOutcome::OpenInBrowserTarget {
         component_id: "upd".into(),
-        group_id: "ingest".into(),
     });
     update(&mut s, AppEvent::IntentOutcome(outcome), &c);
     assert_eq!(s.current_tab, ViewId::Browser);
@@ -118,7 +117,6 @@ fn open_in_browser_target_warns_when_id_not_in_arena() {
     let c = tiny_config();
     let outcome = Ok(crate::event::IntentOutcome::OpenInBrowserTarget {
         component_id: "ghost".into(),
-        group_id: crate::client::ROOT_GROUP_ID.into(),
     });
     update(&mut s, AppEvent::IntentOutcome(outcome), &c);
     assert_eq!(s.current_tab, ViewId::Browser);
@@ -199,12 +197,8 @@ fn on_browser_tab_left_on_expanded_pg_collapses() {
 
 #[test]
 fn on_browser_tab_r_force_notifies_cluster_endpoints() {
-    // Browser's arena is rebuilt from the cluster snapshot,
-    // so `r` no longer consumes a per-worker oneshot. Instead it
-    // calls `cluster.force(...)` for every endpoint the arena
-    // depends on; each of those `Arc<Notify>`s wakes its sleeping
-    // fetcher loop. We assert the three per-endpoint notifies fire
-    // by registering a waiter on each and verifying it wakes.
+    // `r` wakes the fetcher of every endpoint that the tree is built from.
+    // Register a waiter on each notify and check that it wakes.
     let local = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -377,8 +371,7 @@ fn p_on_processor_with_detail_opens_properties_modal() {
 }
 
 #[test]
-fn e_no_longer_opens_properties_modal() {
-    // `e` used to open properties; now it is a no-op — use `p` instead.
+fn e_does_not_open_the_properties_modal() {
     let (mut s, c) = seeded_browser_state();
     s.browser.selected = 1;
     update(&mut s, key(KeyCode::Char('e'), KeyModifiers::NONE), &c);
@@ -513,9 +506,7 @@ fn three_level_browser_state() -> (AppState, Config) {
 }
 
 #[test]
-fn b_is_no_longer_breadcrumb_activation() {
-    // `b` used to enter breadcrumb mode; the interactive breadcrumb mode
-    // has been removed entirely. Pressing `b` must be a no-op.
+fn b_is_not_bound() {
     let (mut s, c) = three_level_browser_state();
     s.browser.selected = 2;
     let before_selected = s.browser.selected;
@@ -644,7 +635,7 @@ fn esc_on_expanded_pg_in_tree_collapses_it() {
 fn tree_nav_uses_arrows_only_no_jk() {
     let (mut s, c) = seeded_browser_state();
 
-    // j is dropped — firing it leaves selection unchanged.
+    // `j` is not bound and leaves the selection unchanged.
     let before = s.browser.selected;
     update(&mut s, key(KeyCode::Char('j'), KeyModifiers::NONE), &c);
     assert_eq!(
@@ -656,7 +647,7 @@ fn tree_nav_uses_arrows_only_no_jk() {
     update(&mut s, key(KeyCode::Down, KeyModifiers::NONE), &c);
     assert!(s.browser.selected > before, "Down should move the cursor");
 
-    // k is dropped — firing it leaves selection unchanged.
+    // `k` is not bound and leaves the selection unchanged.
     let before = s.browser.selected;
     update(&mut s, key(KeyCode::Char('k'), KeyModifiers::NONE), &c);
     assert_eq!(
@@ -682,7 +673,7 @@ fn fresh_browser_on_processor() -> (AppState, crate::config::Config) {
 }
 
 // -----------------------------------------------------------------------
-// Focus cycle — Enter=descend, Right/Left=section, Esc=ascend
+// Focus cycle: Enter=descend, Right/Left=section, Esc=ascend
 // -----------------------------------------------------------------------
 
 #[test]
@@ -702,9 +693,9 @@ fn enter_on_processor_enters_detail_focus_at_section_zero() {
 
 #[test]
 fn right_is_noop_in_section_focus() {
-    // Right is unmapped in section focus — use NextPane (Tab) to cycle sections.
+    // Right is unmapped in section focus. Use NextPane (Tab) to cycle sections.
     let (mut s, c) = fresh_browser_on_processor();
-    // Enter detail focus (Section{0}), then press Right twice — idx must stay 0.
+    // Enter detail focus (Section{0}), then press Right twice, idx must stay 0.
     update(&mut s, key(KeyCode::Enter, KeyModifiers::NONE), &c);
     update(&mut s, key(KeyCode::Right, KeyModifiers::NONE), &c);
     update(&mut s, key(KeyCode::Right, KeyModifiers::NONE), &c);
@@ -748,7 +739,7 @@ fn moving_tree_selection_resets_detail_focus() {
 
 #[test]
 fn enter_on_pg_does_not_enter_section_focus() {
-    // Enter (Descend) on a ProcessGroup expands it — it does NOT enter
+    // Enter (Descend) on a ProcessGroup expands it. It does NOT enter
     // detail section focus.
     let (mut s, c) = seeded_browser_state();
     // Confirm we're on a PG (root, selected=0), and it's already expanded.
@@ -757,7 +748,7 @@ fn enter_on_pg_does_not_enter_section_focus() {
     crate::view::browser::state::rebuild_visible(&mut s.browser);
     s.browser.selected = 0;
     update(&mut s, key(KeyCode::Enter, KeyModifiers::NONE), &c);
-    // Must still be in Tree focus — not Section focus.
+    // Must still be in Tree focus, not Section focus.
     assert_eq!(
         s.browser.detail_focus,
         crate::view::browser::state::DetailFocus::Tree,
@@ -887,7 +878,7 @@ fn c_in_focused_properties_copies_value_and_emits_banner() {
 /// corrupted the ratatui alt-screen grid on every `c` keypress.
 /// Verifies that `AppState::clipboard` starts as `None` (lazy
 /// init), the reducer sets a banner on `c`, and the second `c`
-/// press does not panic — the handle is reused if the first
+/// press does not panic. The handle is reused if the first
 /// succeeded, and re-attempted if the first failed (e.g. headless
 /// CI with no X display).
 #[test]
@@ -903,7 +894,7 @@ fn c_lazily_initializes_and_reuses_persistent_clipboard_handle() {
 
     // First c press: a banner should appear (Info on success or
     // Warning on failure). In headless CI with no X display the
-    // arboard call may fail — that's fine, we're testing lazy
+    // arboard call may fail. That's fine, we're testing lazy
     // init and banner emission, not clipboard success.
     update(&mut s, key(KeyCode::Char('c'), KeyModifiers::NONE), &c);
     assert!(
@@ -1014,7 +1005,7 @@ fn t_on_focused_pg_recent_bulletins_emits_crosslink_for_row_source() {
         .iter()
         .position(|&i| i == 0)
         .expect("root visible");
-    // Inject a PG detail for root so focused_row_source_id resolves.
+    // Inject a PG detail for root so its bulletin rows resolve.
     s.browser.details.insert(
         0,
         NodeDetail::ProcessGroup(ProcessGroupDetail {
@@ -1236,63 +1227,8 @@ fn seed_browser_with_child_pg(s: &mut AppState) {
     crate::view::browser::state::apply_tree_snapshot(&mut s.browser, snap);
     s.flow_index = Some(crate::view::browser::state::build_flow_index(&s.browser));
     s.current_tab = ViewId::Browser;
-    // Select root (arena 0) — the parent of the child PG.
+    // Select root (arena 0), the parent of the child PG.
     s.browser.selected = 0;
-}
-
-#[test]
-fn p_opens_properties_modal() {
-    use crate::client::ProcessorDetail;
-    use crate::input::{BrowserVerb, ViewVerb};
-    use crate::view::browser::state::NodeDetail;
-
-    let mut s = fresh_state();
-    s.current_tab = ViewId::Browser;
-    seed_browser_with_processor(&mut s);
-    // Seed detail so the OpenProperties path has data.
-    s.browser.details.insert(
-        1,
-        NodeDetail::Processor(ProcessorDetail {
-            id: "gen".into(),
-            name: "Gen".into(),
-            type_name: "x".into(),
-            bundle: String::new(),
-            run_status: "Running".into(),
-            scheduling_strategy: String::new(),
-            scheduling_period: String::new(),
-            concurrent_tasks: 1,
-            run_duration_ms: 0,
-            penalty_duration: String::new(),
-            yield_duration: String::new(),
-            bulletin_level: String::new(),
-            properties: vec![],
-            validation_errors: vec![],
-        }),
-    );
-
-    BrowserHandler::handle_verb(&mut s, ViewVerb::Browser(BrowserVerb::OpenProperties));
-    assert!(matches!(s.modal, Some(Modal::Properties(_))));
-}
-
-#[test]
-fn e_no_longer_opens_properties() {
-    use crossterm::event::{KeyEvent, KeyModifiers};
-    let mut s = fresh_state();
-    let c = tiny_config();
-    s.current_tab = ViewId::Browser;
-    seed_browser_with_processor(&mut s);
-    update(
-        &mut s,
-        AppEvent::Input(crossterm::event::Event::Key(KeyEvent::new(
-            KeyCode::Char('e'),
-            KeyModifiers::NONE,
-        ))),
-        &c,
-    );
-    assert!(
-        !matches!(s.modal, Some(Modal::Properties(_))),
-        "e must no longer open Properties; p does"
-    );
 }
 
 #[test]
@@ -2227,7 +2163,7 @@ fn properties_modal_down_arrow_advances_selection() {
     assert_eq!(ps.selected, 1);
 
     update(&mut s, key(KeyCode::Down, KeyModifiers::NONE), &c);
-    update(&mut s, key(KeyCode::Down, KeyModifiers::NONE), &c); // past end — must clamp
+    update(&mut s, key(KeyCode::Down, KeyModifiers::NONE), &c); // past end, must clamp
     let Some(Modal::Properties(ps)) = &s.modal else {
         panic!()
     };
@@ -2320,7 +2256,7 @@ fn properties_modal_c_copies_selected_value() {
 
     update(&mut s, key(KeyCode::Char('c'), KeyModifiers::NONE), &c);
 
-    // In CI there is no clipboard daemon — the banner will be a
+    // In CI there is no clipboard daemon. The banner will be a
     // warning ("clipboard: …") rather than the info toast we'd see
     // interactively. Either outcome proves the code path ran against
     // the selected row. What we assert is that the banner is set and
@@ -2429,7 +2365,7 @@ fn properties_modal_descend_on_non_uuid_is_noop() {
     assert!(r.intent.is_none());
 }
 
-// ── T16 parameter-reference cross-link tests ──────────────────────────────
+// ── parameter-reference cross-link tests ──────────────────────────────
 
 /// Builds a minimal AppState with one root PG that has a bound parameter
 /// context and one processor (arena 1) whose group_id is that PG.
@@ -2496,7 +2432,7 @@ fn focus_properties_row_0(s: &mut AppState, arena_idx: usize) {
 }
 
 #[test]
-fn t16_single_param_ref_emits_open_parameter_context_modal_with_preselect() {
+fn single_param_ref_emits_open_parameter_context_modal_with_preselect() {
     // A single `#{kafka_bootstrap}` value on a processor whose owning PG has a
     // bound context should emit `OpenParameterContextModal { pg_id, preselect:
     // Some("kafka_bootstrap") }`.
@@ -2525,7 +2461,7 @@ fn t16_single_param_ref_emits_open_parameter_context_modal_with_preselect() {
 }
 
 #[test]
-fn t16_multiple_param_refs_emit_open_parameter_context_modal_no_preselect() {
+fn multiple_param_refs_emit_open_parameter_context_modal_no_preselect() {
     // Multiple refs `#{a}#{b}` → `preselect: None` (user picks in the modal).
     let (mut s, pg_id, arena_idx) = browser_with_bound_pg_and_processor("#{host}:#{port}");
     focus_properties_row_0(&mut s, arena_idx);
@@ -2551,8 +2487,8 @@ fn t16_multiple_param_refs_emit_open_parameter_context_modal_no_preselect() {
 }
 
 #[test]
-fn t16_escaped_param_ref_produces_no_annotation() {
-    // `##{literal}` is the escape for a literal `#{literal}` — not a ref.
+fn escaped_param_ref_produces_no_annotation() {
+    // `##{literal}` is the escape for a literal `#{literal}`, not a ref.
     // Descend must be a no-op (no intent emitted).
     let (mut s, _pg, arena_idx) = browser_with_bound_pg_and_processor("##{literal}");
     focus_properties_row_0(&mut s, arena_idx);
@@ -2568,8 +2504,8 @@ fn t16_escaped_param_ref_produces_no_annotation() {
 }
 
 #[test]
-fn t16_no_bound_context_produces_no_annotation() {
-    // A value with `#{ref}` but the owning PG has no parameter context —
+fn no_bound_context_produces_no_annotation() {
+    // A value with `#{ref}` but the owning PG has no parameter context,
     // the annotation must NOT fire. Existing UUID logic still applies but
     // `#{ref}` should be silent.
     use crate::client::ProcessorDetail;
@@ -2626,7 +2562,7 @@ fn properties_modal_hint_spans_advertise_new_chords() {
     assert!(keys.contains(&"Esc"));
 }
 
-// ── T17 parameter-context modal verb tests ──────────────────────────────────
+// ── parameter-context modal verb tests ──────────────────────────────────
 
 /// Build an AppState with the parameter-context modal open in Loaded state.
 fn state_with_pc_modal_loaded() -> AppState {
@@ -3062,7 +2998,7 @@ fn pcm_chain_row_down_advances_sidebar_index_with_clamp() {
     BrowserHandler::handle_verb(&mut s, down);
     assert_eq!(s.browser.parameter_modal.as_ref().unwrap().sidebar_index, 2);
 
-    // At last index — RowDown clamps.
+    // At last index, RowDown clamps.
     BrowserHandler::handle_verb(&mut s, down);
     assert_eq!(
         s.browser.parameter_modal.as_ref().unwrap().sidebar_index,
@@ -3090,7 +3026,7 @@ fn pcm_chain_row_up_decrements_with_clamp_at_zero() {
     BrowserHandler::handle_verb(&mut s, up);
     assert_eq!(s.browser.parameter_modal.as_ref().unwrap().sidebar_index, 0);
 
-    // At index 0 — RowUp clamps via saturating_sub.
+    // At index 0, RowUp clamps via saturating_sub.
     BrowserHandler::handle_verb(&mut s, up);
     assert_eq!(
         s.browser.parameter_modal.as_ref().unwrap().sidebar_index,
@@ -3313,7 +3249,7 @@ fn apply_action_history_page_appends_actions() {
         .browser
         .open_action_history_modal("proc-1".into(), "X".into());
 
-    let mut action = nifi_rust_client::dynamic::types::ActionEntity::default();
+    let mut action = nifi_rust_client::types::ActionEntity::default();
     action.id = Some(7);
     let payload = BrowserPayload::ActionHistoryPage {
         source_id: "proc-1".into(),
@@ -3338,7 +3274,7 @@ fn apply_action_history_page_drops_stale_source_id() {
         .browser
         .open_action_history_modal("proc-1".into(), "X".into());
 
-    let mut action = nifi_rust_client::dynamic::types::ActionEntity::default();
+    let mut action = nifi_rust_client::types::ActionEntity::default();
     action.id = Some(99);
     let payload = BrowserPayload::ActionHistoryPage {
         source_id: "OTHER".into(),
@@ -3373,7 +3309,7 @@ fn apply_action_history_error_sets_error_field() {
 #[test]
 fn apply_action_history_error_preserves_handle_when_source_id_stale() {
     // Regression test: a stale ActionHistoryError (for a source_id that no
-    // longer matches the open modal) MUST NOT clear the handle slot —
+    // longer matches the open modal) MUST NOT clear the handle slot,
     // doing so would orphan the worker for the currently-open modal.
     use super::super::handle_browser_payload;
     use crate::event::BrowserPayload;
@@ -3462,7 +3398,7 @@ fn action_history_modal_refresh_resets_state_and_emits_intent() {
         .browser
         .open_action_history_modal("proc-1".into(), "FetchKafka".into());
     // Pre-populate with one action.
-    let mut action = nifi_rust_client::dynamic::types::ActionEntity::default();
+    let mut action = nifi_rust_client::types::ActionEntity::default();
     action.id = Some(1);
     state
         .browser
@@ -3628,7 +3564,7 @@ fn apply_sparkline_update_drops_stale_emit() {
         }],
         generated_at: std::time::SystemTime::now(),
     };
-    // Stale emit — id mismatch.
+    // Stale emit: id mismatch.
     let ev = AppEvent::SparklineUpdate {
         kind: ComponentKind::Processor,
         id: "OTHER".into(),
@@ -3734,7 +3670,7 @@ fn refresh_sparkline_same_selection_is_noop() {
 }
 
 // ---------------------------------------------------------------------------
-// BrowserVerb::Watch — `w` cross-link to Events watch sub-mode (Task 20)
+// BrowserVerb::Watch: `w` cross-link to Events watch sub-mode
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -3982,4 +3918,274 @@ fn uuid_from_resource_strips_axis_prefix_and_extracts_uuid() {
     );
     assert_eq!(uuid_from_resource("/flow"), None);
     assert_eq!(uuid_from_resource("/processors/not-a-uuid"), None);
+}
+
+// ---------------------------------------------------------------------------
+// Section focus when the section list shrinks
+// ---------------------------------------------------------------------------
+
+#[test]
+fn section_focus_returns_to_the_tree_when_its_section_disappears() {
+    use crate::cluster::snapshot::{ParameterContextBindingsMap, ParameterContextRef};
+    use crate::view::browser::state::{DetailFocus, MAX_DETAIL_SECTIONS};
+
+    for code in [
+        KeyCode::Down,
+        KeyCode::Up,
+        KeyCode::Enter,
+        KeyCode::Char('c'),
+        KeyCode::Tab,
+    ] {
+        let (mut s, c) = seeded_browser_state();
+        crate::test_support::fake_clipboard(&mut s, "", false);
+        s.browser.selected = 2; // "ingest" PG
+        s.browser.nodes[2].parameter_context_ref = Some(ParameterContextRef {
+            id: "ctx".into(),
+            name: "ctx".into(),
+        });
+        // The parameter-context section makes this the fourth of four.
+        s.browser.detail_focus = DetailFocus::Section {
+            idx: 3,
+            rows: [0; MAX_DETAIL_SECTIONS],
+            x_offsets: [0; MAX_DETAIL_SECTIONS],
+        };
+        // The next poll reports that the binding is gone.
+        let mut map = ParameterContextBindingsMap::default();
+        map.by_pg_id.insert("ingest".into(), None);
+        s.browser.apply_parameter_context_bindings(&map);
+
+        update(&mut s, key(code, KeyModifiers::NONE), &c);
+        assert_eq!(s.browser.detail_focus, DetailFocus::Tree, "{code:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Refresh on a selected connection
+// ---------------------------------------------------------------------------
+
+#[test]
+fn r_on_a_selected_connection_restarts_the_queue_listing() {
+    use crate::client::NodeStatusSummary;
+    let (mut s, c) = seeded_browser_state();
+    s.browser.nodes[1].kind = NodeKind::Connection;
+    s.browser.nodes[1].status_summary = NodeStatusSummary::Connection {
+        fill_percent: 0,
+        flow_files_queued: 3,
+        queued_display: "3 / 0 B".into(),
+        source_id: String::new(),
+        source_name: String::new(),
+        destination_id: String::new(),
+        destination_name: String::new(),
+    };
+    s.browser.selected = 1;
+    s.refresh_queue_listing_for_selection();
+    if let Some(l) = s.browser.queue_listing.as_mut() {
+        l.timed_out = true;
+    }
+
+    let r = update(&mut s, key(KeyCode::Char('r'), KeyModifiers::NONE), &c);
+
+    assert!(
+        matches!(
+            r.queue_listing_followup,
+            Some(PendingIntent::SpawnQueueListingFetch { ref queue_id, .. }) if queue_id == "gen"
+        ),
+        "{:?}",
+        r.queue_listing_followup
+    );
+    assert!(!s.browser.queue_listing.as_ref().unwrap().timed_out);
+}
+
+// ---------------------------------------------------------------------------
+// Copy and refresh in the Access and Identity modals
+// ---------------------------------------------------------------------------
+
+#[test]
+fn access_modal_copies_the_focused_row() {
+    use crate::view::browser::state::access_modal::{
+        AccessModalState, Axis, MatrixCell, MatrixRow, ModalStatus, TenantRef,
+    };
+    let (mut s, c) = seeded_browser_state();
+    crate::test_support::fake_clipboard(&mut s, "", false);
+    let mut modal = AccessModalState::new("gen".into(), NodeKind::Processor, "Gen".into());
+    modal.status = ModalStatus::Loaded;
+    modal.matrix = vec![MatrixRow {
+        tenant: TenantRef {
+            id: "u1".into(),
+            identity: "alice".into(),
+            member_count: None,
+        },
+        is_group: false,
+        cells: [
+            (Axis::ViewComponent, MatrixCell::Direct),
+            (
+                Axis::ModifyComponent,
+                MatrixCell::Inherited {
+                    source: "/process-groups/root".into(),
+                },
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    }];
+    s.browser.access_modal = Some(modal);
+
+    update(&mut s, key(KeyCode::Char('c'), KeyModifiers::NONE), &c);
+
+    assert_eq!(
+        crate::test_support::fake_clipboard_text(&s),
+        Some("alice\tuser\tview=direct\tmod=inherited\tdata=none\toper=none\tpol=none")
+    );
+}
+
+fn state_with_identity_modal() -> (AppState, crate::config::Config) {
+    use crate::view::browser::state::identity_modal::{
+        GrantSource, IdentityGrant, IdentityKind, IdentityModalState, IdentityStatus,
+        ResourceBucket,
+    };
+    let (mut s, c) = seeded_browser_state();
+    crate::test_support::fake_clipboard(&mut s, "", false);
+    let mut modal = IdentityModalState::pending(IdentityKind::User, "u1".into(), "alice".into());
+    modal.status = IdentityStatus::Loaded;
+    modal.grants = vec![
+        IdentityGrant {
+            axis: None,
+            resource: "/flow".into(),
+            bucket: ResourceBucket::Global,
+            source: GrantSource::Direct,
+        },
+        IdentityGrant {
+            axis: None,
+            resource: "/controller".into(),
+            bucket: ResourceBucket::Global,
+            source: GrantSource::Direct,
+        },
+    ];
+    modal.scroll.selected = 1;
+    s.browser.identity_modal = Some(modal);
+    (s, c)
+}
+
+#[test]
+fn identity_modal_copies_the_focused_resource() {
+    let (mut s, c) = state_with_identity_modal();
+    update(&mut s, key(KeyCode::Char('c'), KeyModifiers::NONE), &c);
+    assert_eq!(
+        crate::test_support::fake_clipboard_text(&s),
+        Some("/controller")
+    );
+}
+
+#[test]
+fn identity_modal_refresh_fetches_again() {
+    use crate::view::browser::state::identity_modal::IdentityStatus;
+    let (mut s, c) = state_with_identity_modal();
+    let r = update(&mut s, key(KeyCode::Char('r'), KeyModifiers::NONE), &c);
+    assert!(
+        matches!(
+            r.intent,
+            Some(PendingIntent::SpawnIdentityModalFetch { ref identity_id, .. })
+                if identity_id == "u1"
+        ),
+        "{:?}",
+        r.intent
+    );
+    let modal = s.browser.identity_modal.as_ref().unwrap();
+    assert!(matches!(modal.status, IdentityStatus::Loading));
+    assert!(modal.grants.is_empty());
+    assert_eq!(modal.scroll.selected, 0);
+}
+
+fn state_with_parameter_modal_search(query: &str) -> AppState {
+    use crate::client::parameter_context::{ParameterContextNode, ParameterEntry};
+    use crate::view::browser::state::parameter_context_modal::{
+        ParameterContextLoad, ParameterContextModalState,
+    };
+    let node = |id: &str, value: &str| ParameterContextNode {
+        id: id.into(),
+        name: id.into(),
+        parameters: vec![ParameterEntry {
+            name: "retry_max".into(),
+            value: Some(value.into()),
+            description: None,
+            sensitive: false,
+            provided: false,
+        }],
+        inherited_ids: vec![],
+        fetch_error: None,
+    };
+    let mut modal = ParameterContextModalState::pending("pg".into(), "/pg".into(), None);
+    modal.load = ParameterContextLoad::Loaded(vec![node("top", "1"), node("base", "2")]);
+    modal.show_shadowed = true;
+    let mut s = fresh_state();
+    s.current_tab = ViewId::Browser;
+    s.browser.parameter_modal = Some(modal);
+    s.browser.parameter_modal_search_open();
+    for ch in query.chars() {
+        s.browser.parameter_modal_search_push(ch);
+    }
+    s.browser.parameter_modal_search_commit();
+    s
+}
+
+fn draw_app(s: &mut AppState) -> String {
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+    term.draw(|f| crate::app::ui::render(f, s)).unwrap();
+    format!("{}", term.backend())
+}
+
+#[test]
+fn hiding_shadowed_parameters_drops_the_stale_search() {
+    use crate::input::ParameterContextModalVerb as V;
+    let mut s = state_with_parameter_modal_search("retry");
+    super::handle_parameter_context_modal_verb(&mut s, V::ToggleShadowed);
+    draw_app(&mut s);
+    assert!(s.browser.parameter_modal.as_ref().unwrap().search.is_none());
+}
+
+#[test]
+fn switching_to_by_context_drops_the_stale_search() {
+    use crate::input::ParameterContextModalVerb as V;
+    let mut s = state_with_parameter_modal_search("retry");
+    super::handle_parameter_context_modal_verb(&mut s, V::ToggleByContext);
+    draw_app(&mut s);
+    assert!(s.browser.parameter_modal.as_ref().unwrap().search.is_none());
+}
+
+#[test]
+fn peek_modal_scroll_keys_move_through_the_attributes() {
+    use crate::view::browser::state::queue_listing::{
+        QueueListingPeekState, QueueListingRow, QueueListingState,
+    };
+    let mut s = fresh_state();
+    s.current_tab = ViewId::Browser;
+    let mut listing = QueueListingState::pending("q".into(), "q".into());
+    let row = QueueListingRow {
+        uuid: "ff-1".into(),
+        filename: None,
+        size: 1,
+        queued_duration: std::time::Duration::ZERO,
+        position: 1,
+        penalized: false,
+        cluster_node_id: None,
+        lineage_duration: std::time::Duration::ZERO,
+    };
+    let mut peek = QueueListingPeekState::from_row("q".into(), &row);
+    peek.attrs = Some((0..40).map(|i| (format!("k{i:02}"), "v".into())).collect());
+    peek.scroll.last_viewport_rows = 10;
+    listing.peek = Some(peek);
+    s.browser.queue_listing = Some(listing);
+
+    let c = tiny_config();
+    let mut offset_after = |code| {
+        update(&mut s, key(code, KeyModifiers::NONE), &c);
+        let listing = s.browser.queue_listing.as_ref().unwrap();
+        listing.peek.as_ref().unwrap().scroll.offset
+    };
+    assert_eq!(offset_after(KeyCode::Down), 1);
+    assert_eq!(offset_after(KeyCode::PageDown), 11);
+    assert_eq!(offset_after(KeyCode::Up), 10);
+    assert_eq!(offset_after(KeyCode::End), 30);
+    assert_eq!(offset_after(KeyCode::PageUp), 20);
+    assert_eq!(offset_after(KeyCode::Home), 0);
 }

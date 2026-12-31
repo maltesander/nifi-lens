@@ -10,7 +10,7 @@ use crate::error::NifiLensError;
 
 /// Flat, arena-ready container produced by walking the recursive
 /// `ProcessGroupStatusDTO`. Lives on alongside `RootPgStatusSnapshot.nodes`
-/// as a compact test fixture shape — view-reducer tests that need to
+/// as a compact test fixture shape: view-reducer tests that need to
 /// feed the arena builder construct a `RecursiveSnapshot` and call
 /// `apply_tree_snapshot` directly rather than assembling a full
 /// `ClusterSnapshot`.
@@ -84,7 +84,7 @@ pub enum NodeStatusSummary {
     Port,
     RemoteProcessGroup {
         /// Wire value from `RemoteProcessGroupStatusSnapshotDto::transmission_status`.
-        /// Either "Transmitting" or "Not Transmitting" — verbatim, the
+        /// Either "Transmitting" or "Not Transmitting", verbatim: the
         /// renderer matches on these strings.
         transmission_status: String,
         active_threads: u32,
@@ -115,7 +115,7 @@ pub struct ConnectionEndpoints {
 }
 
 /// Source / destination id pair for a single connection. Either side
-/// may be empty when the upstream DTO omitted the id (very rare —
+/// may be empty when the upstream DTO omitted the id (very rare,
 /// `/process-groups/{id}/connections` always populates both).
 #[derive(Debug, Clone, Default)]
 pub struct ConnectionEndpointIds {
@@ -126,7 +126,7 @@ pub struct ConnectionEndpointIds {
 /// Recursive walker that appends PG / processor / connection / input port
 /// / output port / remote process group rows for one PG to `out`, then
 /// recurses into child PGs.
-/// Controller-service rows are NOT appended here — the Browser reducer
+/// Controller-service rows are NOT appended here: the Browser reducer
 /// attaches those from the separate `ControllerServicesSnapshot.members`
 /// list because CS identity/state lives in a different API call.
 ///
@@ -135,7 +135,7 @@ pub struct ConnectionEndpointIds {
 /// recursive-status fetch populates the browser arena without an extra
 /// call.
 pub fn walk_pg_nodes(
-    snap: &nifi_rust_client::dynamic::types::ProcessGroupStatusSnapshotDto,
+    snap: &nifi_rust_client::types::ProcessGroupStatusSnapshotDto,
     parent_idx: Option<usize>,
     out: &mut Vec<RawNode>,
 ) {
@@ -172,7 +172,7 @@ pub fn walk_pg_nodes(
                 group_id: p.group_id.clone().unwrap_or_default(),
                 name: p.name.clone().unwrap_or_default(),
                 status_summary: NodeStatusSummary::Processor {
-                    run_status: p.run_status.clone().unwrap_or_default(),
+                    run_status: p.run_status.clone().map(String::from).unwrap_or_default(),
                 },
             });
         }
@@ -308,7 +308,7 @@ impl NifiClient {
     ) -> Result<ProcessGroupDetail, NifiLensError> {
         tracing::debug!(context = %self.context_name(), %pg_id, "fetching PG detail");
 
-        // 1) Base PG entity — identity + component counts.
+        // 1) Base PG entity: identity + component counts.
         let pg_entity = self
             .inner
             .processgroups()
@@ -358,7 +358,7 @@ impl NifiClient {
                     // the `type` JSON field; the plan called this `type_field`
                     // but the actual Rust field is `r#type`.
                     type_short: short_type(c.r#type.as_deref().unwrap_or("")),
-                    state: c.state.clone().unwrap_or_default(),
+                    state: c.state.clone().map(String::from).unwrap_or_default(),
                 })
             })
             .collect();
@@ -487,7 +487,7 @@ impl NifiClient {
             name: component.name.unwrap_or_default(),
             type_name: component.r#type.unwrap_or_default(),
             bundle: bundle_str,
-            run_status: component.state.unwrap_or_default(),
+            run_status: component.state.map(String::from).unwrap_or_default(),
             scheduling_strategy: config.scheduling_strategy.unwrap_or_default(),
             scheduling_period: config.scheduling_period.unwrap_or_default(),
             concurrent_tasks: config
@@ -601,11 +601,11 @@ impl NifiClient {
             name: component.name.unwrap_or_default(),
             source_id: source.id,
             source_name: source.name.unwrap_or_default(),
-            source_type: source.r#type,
+            source_type: source.r#type.to_string(),
             source_group_id: source.group_id,
             destination_id: dest.id,
             destination_name: dest.name.unwrap_or_default(),
-            destination_type: dest.r#type,
+            destination_type: dest.r#type.to_string(),
             destination_group_id: dest.group_id,
             selected_relationships: component.selected_relationships.unwrap_or_default(),
             available_relationships: component.available_relationships.unwrap_or_default(),
@@ -698,7 +698,7 @@ impl NifiClient {
     ) -> Result<ControllerServiceDetail, NifiLensError> {
         tracing::debug!(context = %self.context_name(), %cs_id, "fetching CS detail");
         // NB: the generated `get_controller_service(id, ui_only)` has no
-        // explicit `includeReferencingComponents` parameter — NiFi's
+        // explicit `includeReferencingComponents` parameter: NiFi's
         // `GET /controller-services/{id}` returns `referencingComponents`
         // in the body by default. Passing `ui_only=true` would strip the
         // response, so we pass `None`.
@@ -748,7 +748,9 @@ impl NifiClient {
                 Some(ReferencingComponent {
                     id: c.id.clone().unwrap_or_default(),
                     name: c.name.clone().unwrap_or_default(),
-                    kind: ReferencingKind::from_api(c.reference_type.as_deref().unwrap_or("")),
+                    kind: ReferencingKind::from_api(
+                        c.reference_type.as_ref().map(|v| v.as_str()).unwrap_or(""),
+                    ),
                     state: c.state.clone().unwrap_or_default(),
                     active_thread_count: c.active_thread_count.unwrap_or(0).max(0) as u32,
                     group_id: c.group_id.clone().unwrap_or_default(),
@@ -761,7 +763,7 @@ impl NifiClient {
             name: component.name.unwrap_or_default(),
             type_name: component.r#type.unwrap_or_default(),
             bundle: bundle_str,
-            state: component.state.unwrap_or_default(),
+            state: component.state.map(String::from).unwrap_or_default(),
             parent_group_id: component.parent_group_id,
             properties,
             validation_errors: component.validation_errors.unwrap_or_default(),
@@ -832,7 +834,7 @@ impl NifiClient {
                 let c = entity.component.unwrap_or_default();
                 (
                     c.name.unwrap_or_default(),
-                    c.state.unwrap_or_default(),
+                    c.state.map(String::from).unwrap_or_default(),
                     c.comments.unwrap_or_default(),
                     c.concurrently_schedulable_task_count.unwrap_or(0).max(0) as u32,
                     c.parent_group_id,
@@ -856,7 +858,7 @@ impl NifiClient {
                 let c = entity.component.unwrap_or_default();
                 (
                     c.name.unwrap_or_default(),
-                    c.state.unwrap_or_default(),
+                    c.state.map(String::from).unwrap_or_default(),
                     c.comments.unwrap_or_default(),
                     c.concurrently_schedulable_task_count.unwrap_or(0).max(0) as u32,
                     c.parent_group_id,
@@ -885,7 +887,7 @@ pub struct RemoteProcessGroupDetail {
     pub parent_group_id: Option<String>,
     /// Resolved from `RemoteProcessGroupDto.target_uris` (plural) when
     /// present, falling back to the legacy singular `target_uri`. Display
-    /// verbatim — may be a comma-separated round-robin list on newer NiFi.
+    /// verbatim: may be a comma-separated round-robin list on newer NiFi.
     pub target_uri: String,
     pub target_secure: bool,
     pub transport_protocol: String,
@@ -979,7 +981,10 @@ impl NifiClient {
             target_secure: component.target_secure.unwrap_or(false),
             transport_protocol: component.transport_protocol.clone().unwrap_or_default(),
             transmission_status: status.transmission_status.unwrap_or_default(),
-            validation_status: status.validation_status.unwrap_or_default(),
+            validation_status: status
+                .validation_status
+                .map(String::from)
+                .unwrap_or_default(),
             validation_errors,
             comments: component.comments.clone().unwrap_or_default(),
             input_ports,
@@ -1005,7 +1010,7 @@ impl NifiClient {
 }
 
 fn remote_port_summary_from_dto(
-    dto: nifi_rust_client::dynamic::types::RemoteProcessGroupPortDto,
+    dto: nifi_rust_client::types::RemoteProcessGroupPortDto,
 ) -> RemotePortSummary {
     let run_status = if dto.exists == Some(false) {
         "MISSING"
@@ -1042,9 +1047,9 @@ mod tests {
             .await;
         let inner = nifi_rust_client::NifiClientBuilder::new(&server.uri())
             .expect("builder")
-            .build_dynamic()
-            .expect("dynamic");
-        inner.detect_version().await.expect("detect_version");
+            .build()
+            .expect("client");
+        inner.server_version().await.expect("server_version");
         let version = semver::Version::parse("2.6.0").expect("parse");
         std::sync::Arc::new(tokio::sync::RwLock::new(NifiClient::from_parts(
             inner, "test", version,
@@ -1070,9 +1075,8 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::field_reassign_with_default)]
     fn walk_pg_nodes_emits_rpg_row_under_parent_pg() {
-        use nifi_rust_client::dynamic::types::{
+        use nifi_rust_client::types::{
             ProcessGroupStatusSnapshotDto, RemoteProcessGroupStatusSnapshotDto,
             RemoteProcessGroupStatusSnapshotEntity,
         };
@@ -1180,8 +1184,8 @@ mod tests {
             .mount(&mock)
             .await;
         let client = test_client(&mock).await;
-        let guard = client.read().await;
-        let detail = guard
+        let client = client.read().await.clone();
+        let detail = client
             .browser_remote_process_group_detail("rpg-1")
             .await
             .expect("ok");

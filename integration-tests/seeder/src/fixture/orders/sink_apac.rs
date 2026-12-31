@@ -1,15 +1,15 @@
-//! sink-apac/ — bound to fixture-pc-region-apac (chain depth 3).
+//! sink-apac/: bound to fixture-pc-region-apac (chain depth 3).
 //!
 //! Stages:
 //!   in-apac (input port)
 //!   UpdateAttribute-tag-region
 //!   ConvertRecord (JSON -> Avro)
-//!   UpdateRecord-avro-tag (CONTENT_MODIFIED — Avro<->Avro diff)
+//!   UpdateRecord-avro-tag (CONTENT_MODIFIED: Avro<->Avro diff)
 //!   RemoteProcessGroup -> remote-targets/incoming-apac (NOT_TRANSMITTING)
 
 use std::time::Duration;
 
-use nifi_rust_client::dynamic::DynamicClient;
+use nifi_rust_client::NifiClient;
 
 use crate::entities::{make_processor, props};
 use crate::error::Result;
@@ -30,7 +30,7 @@ pub struct SinkApacIds {
 }
 
 pub async fn seed(
-    client: &DynamicClient,
+    client: &NifiClient,
     orders_pg_id: &str,
     contexts: &OrdersContextIds,
     _incoming_apac_port_id: &str,
@@ -110,7 +110,7 @@ pub async fn seed(
             // AvroRecordSetWriter inherits the reader's schema and
             // silently drops new fields. UpdateRecord's default
             // replacement strategy is "Literal Value", so EL-with-
-            // field-reference no-ops — a plain literal forces the
+            // field-reference no-ops. A plain literal forces the
             // rewrite.
             props(&[
                 ("Record Reader", &avro_reader_id),
@@ -160,7 +160,7 @@ pub async fn seed(
     connect_processor_to_remote_input_port(client, &pg_id, &upd_id, &rpg_id, "incoming-apac")
         .await?;
 
-    // RPG intentionally left at default (not transmitting) — exercises the
+    // RPG intentionally left at default (not transmitting): exercises the
     // muted ■ glyph and NOT_TRANSMITTING status visualisation in tests.
 
     for (id, name) in [
@@ -171,7 +171,7 @@ pub async fn seed(
         wait_for_valid(client, id, name).await?;
         start_processor(client, id).await?;
     }
-    // in-apac input port intentionally not started here — orders::seed
+    // in-apac input port intentionally not started here: orders::seed
     // wires the parent-level connection and starts border ports.
 
     tracing::info!(%pg_id, %rpg_id, "sink-apac seeded (RPG idle)");

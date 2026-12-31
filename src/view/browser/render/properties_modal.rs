@@ -1,4 +1,4 @@
-//! Browser Properties modal — two-column selectable table with a
+//! Browser Properties modal: two-column selectable table with a
 //! detail strip that wraps the selected row's full value.
 
 use ratatui::Frame;
@@ -9,6 +9,7 @@ use ratatui::widgets::{Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
 use crate::layout;
 use crate::theme;
 use crate::view::browser::state::{BrowserState, NodeDetail, PropertiesModalState, property_rows};
+use crate::widget::text::truncate_to_width;
 
 /// Fixed height of the detail strip (including its top separator).
 const DETAIL_STRIP_HEIGHT: u16 = 3;
@@ -125,26 +126,13 @@ fn value_cell<'a>(
     let has_arrow = row.resolves_to.is_some() || row.param_ref.is_some();
     let arrow_reserve: u16 = if has_arrow { 2 } else { 0 };
     let max_value_chars = col_width.saturating_sub(arrow_reserve) as usize;
-    let truncated = truncate_ellipsis(row.value, max_value_chars);
+    let truncated = truncate_to_width(row.value, max_value_chars);
     let mut spans: Vec<Span> = vec![Span::raw(truncated)];
     if has_arrow {
         spans.push(Span::raw(" "));
         spans.push(Span::styled("\u{2192}", theme::accent()));
     }
     Cell::from(Line::from(spans))
-}
-
-fn truncate_ellipsis(s: &str, max_chars: usize) -> String {
-    if max_chars == 0 {
-        return String::new();
-    }
-    let count = s.chars().count();
-    if count <= max_chars {
-        return s.to_string();
-    }
-    let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
-    out.push('\u{2026}');
-    out
 }
 
 fn render_detail_strip(frame: &mut Frame, area: Rect, props: &[(String, String)], selected: usize) {
@@ -208,7 +196,7 @@ mod tests {
             },
             parameter_context_ref: None,
         });
-        // CS (arena 2) — id is a UUID so properties can reference it.
+        // CS (arena 2): id is a UUID so properties can reference it.
         let cs_uuid = "7f3e1c22-1111-4444-8888-abcdef012345".to_string();
         s.nodes.push(TreeNode {
             parent: Some(0),

@@ -29,7 +29,7 @@ use crate::event::AppEvent;
 
 pub use crate::cluster::subscriber::SubscriberId;
 
-/// Update emitted by a fetch task on every cycle — even failures, so
+/// Update emitted by a fetch task on every cycle, even failures, so
 /// `EndpointState::Failed` can preserve `last_ok`.
 #[derive(Debug)]
 pub enum ClusterUpdate {
@@ -88,7 +88,7 @@ impl ClusterUpdate {
 /// - `Unsupported`: a `409 "no authorizer configured"` or `403`
 ///   from an unsecured (HTTP, no auth) NiFi.
 ///
-/// Single-user-authorizer is **not** `Unsupported` — it returns
+/// Single-user-authorizer is **not** `Unsupported`: it returns
 /// `200` on `/policies/{action}/{resource}` with the implicit
 /// admin-only policy.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -99,7 +99,7 @@ pub enum AccessAuditState {
     Unsupported,
 }
 
-/// One `Arc<Notify>` per endpoint — UI task signals these on force
+/// One `Arc<Notify>` per endpoint: UI task signals these on force
 /// refresh or subscriber-add.
 ///
 /// `tokio::sync::Notify` does not implement `Default`, so `NotifyMap`
@@ -136,7 +136,7 @@ pub struct ClusterStore {
     /// connections-by-PG fetcher's three-way `select!`.
     pg_ids_tx: watch::Sender<Vec<String>>,
     /// Receiver half retained so `spawn_fetchers` can clone one into the
-    /// connections-by-PG fetcher on each (re)spawn — including context
+    /// connections-by-PG fetcher on each (re)spawn, including context
     /// switches where the channel would otherwise be unreachable.
     pg_ids_rx: watch::Receiver<Vec<String>>,
     /// Latest node-address fan-out list published from the UI task after
@@ -144,7 +144,7 @@ pub struct ClusterStore {
     /// tls-certs fetcher to know which nodes to probe.
     node_addresses_tx: watch::Sender<Vec<String>>,
     /// Receiver half retained so `spawn_fetchers` can clone one into the
-    /// tls-certs fetcher on each (re)spawn — including context switches.
+    /// tls-certs fetcher on each (re)spawn, including context switches.
     node_addresses_rx: watch::Receiver<Vec<String>>,
     /// Base URL of the active NiFi context (e.g. `"https://nifi.host:8443"`).
     /// Stored here so `spawn_fetchers` can hand it to the tls-certs fetcher
@@ -173,7 +173,7 @@ impl ClusterStore {
     /// `bulletins_capacity` sizes the cluster-owned `BulletinRing` and
     /// is sourced from `config.bulletins.ring_size` by callers. Passing
     /// `0` is technically valid (zero-capacity ring) but makes the ring
-    /// useless — the config loader enforces a 100..=100_000 bound.
+    /// useless. The config loader enforces a 100..=100_000 bound.
     ///
     /// `base_url` is the base URL of the active NiFi context (e.g.
     /// `"https://nifi.host:8443"`), stored for later use by
@@ -201,26 +201,19 @@ impl ClusterStore {
         &self.base_url
     }
 
-    /// Subscribe to the watch channel that publishes node addresses
-    /// (host:port) extracted from `ClusterNodesSnapshot.rows`. The
-    /// tls-certs fetcher uses this to know which nodes to probe.
-    pub fn node_addresses_receiver(&self) -> watch::Receiver<Vec<String>> {
-        self.node_addresses_rx.clone()
-    }
-
     /// Publish the node-address list used by the `tls_certs` fetcher
     /// on the watch channel. Called from the main loop after every
     /// `ClusterUpdate::ClusterNodes` and `ClusterUpdate::SystemDiagnostics`
     /// apply.
     ///
     /// Source precedence: `cluster_nodes` (definitive cluster roster)
-    /// when non-empty, else `system_diagnostics.nodes` (so standalone
-    /// NiFi — where `/controller/cluster` returns 409 — still probes
+    /// when non-empty, else `system_diagnostics.nodes`, so standalone
+    /// NiFi (where `/controller/cluster` returns 409) still probes
     /// the address sysdiag reports, matching the join key used by
-    /// `update_nodes`).
+    /// `update_nodes`.
     ///
     /// Force-wakes the `tls_certs` fetcher when the resulting list
-    /// actually changed — otherwise a fetcher that ran its first cycle
+    /// actually changed, otherwise a fetcher that ran its first cycle
     /// against an empty watch would wait a full cadence tick before
     /// re-probing.
     pub fn publish_node_addresses(&self) {
@@ -254,21 +247,24 @@ impl ClusterStore {
     /// `apply_update` routes a `RootPgStatus` variant, regardless of
     /// whether any view cares about the overview-side redraw.
     ///
-    /// No-op when the endpoint has never succeeded. Send errors — which
-    /// only happen when every receiver has been dropped, e.g. before
-    /// `spawn_fetchers` has been called — are ignored.
+    /// No-op when the endpoint has never succeeded. An unchanged list does not
+    /// wake the fetchers, otherwise they would all run at the cadence of
+    /// `root_pg_status` instead of their own.
     pub fn publish_pg_ids(&self) {
         let Some(snap) = self.snapshot.root_pg_status.latest() else {
             return;
         };
         let ids = snap.pg_ids();
-        if self.pg_ids_tx.send(ids).is_err() {
-            tracing::trace!("publish_pg_ids: no receivers (fetchers not yet spawned or torn down)");
-        }
+        self.pg_ids_tx.send_if_modified(|current| {
+            let changed = *current != ids;
+            if changed {
+                *current = ids;
+            }
+            changed
+        });
     }
 
     /// Spawn every per-endpoint fetch task on the tokio runtime.
-    /// Tasks 2–8 each add one arm.
     pub fn spawn_fetchers(&mut self, client: Arc<RwLock<NifiClient>>, tx: mpsc::Sender<AppEvent>) {
         let status_cfg = FetchTaskConfig {
             base_interval: self.config.controller_status,
@@ -339,19 +335,8 @@ impl ClusterStore {
             subscriber_counter: self.subscribers.counter(ClusterEndpoint::Bulletins),
             batch_concurrency: self.config.batch_concurrency,
         };
-        // Initialize the bulletin-fetch cursor from whatever the ring
-        // already observed. On fresh startup this is `None` → 0 → the
-        // fetcher sends `after_id = None`. On context switch the store
-        // is new and also 0-initialized.
-        let bulletins_cursor = Arc::new(std::sync::atomic::AtomicI64::new(
-            self.snapshot.bulletins.last_id.unwrap_or(0),
-        ));
-        self.handles.push(spawn_bulletins(
-            client.clone(),
-            tx.clone(),
-            bulletins_cursor,
-            bulletins_cfg,
-        ));
+        self.handles
+            .push(spawn_bulletins(client.clone(), tx.clone(), bulletins_cfg));
 
         let sysdiag_cfg = FetchTaskConfig {
             base_interval: self.config.system_diagnostics,
@@ -476,8 +461,8 @@ impl ClusterStore {
     }
 
     /// Apply an update from a fetch task to the snapshot. Returns the
-    /// endpoint that changed so the main loop can fan out
-    /// `AppEvent::ClusterChanged(endpoint)`.
+    /// endpoint that changed so the main loop can refresh the
+    /// views that use it.
     pub fn apply_update(&mut self, update: ClusterUpdate) -> ClusterEndpoint {
         let endpoint = update.endpoint();
         match update {
@@ -812,7 +797,7 @@ mod tests {
         store.handles.push(tokio::spawn(async {}));
         store.shutdown();
         assert!(store.handles.is_empty());
-        // Drop would also call shutdown — must be idempotent.
+        // Drop would also call shutdown: must be idempotent.
         store.shutdown();
     }
 
@@ -941,6 +926,57 @@ mod tests {
     }
 
     #[test]
+    fn bulletins_of_every_node_and_after_a_restart_are_kept_once() {
+        let mut store = ClusterStore::new(
+            ClusterPollingConfig::default(),
+            100,
+            "https://nifi.test:8443".into(),
+        );
+        let mut poll = |batch: Vec<BulletinSnapshot>| {
+            store.apply_update(ClusterUpdate::BulletinsDelta {
+                result: Ok(batch),
+                meta: meta(),
+            });
+            let ring = &store.snapshot.bulletins;
+            assert!(ring.buf.iter().is_sorted_by(|a, b| a.id < b.id));
+            ring.buf.len()
+        };
+        let on_other_node = |id| BulletinSnapshot {
+            source_id: "other-node".into(),
+            ..fake_bulletin(id)
+        };
+        assert_eq!(poll(vec![fake_bulletin(5000), on_other_node(100)]), 2);
+        // The board still holds the known ones, and the slower node has a new one.
+        let batch = vec![fake_bulletin(5000), on_other_node(100), on_other_node(101)];
+        assert_eq!(poll(batch), 3);
+        // NiFi restarted: its ids start again.
+        assert_eq!(poll(vec![fake_bulletin(1)]), 4);
+        assert_eq!(poll(vec![fake_bulletin(1)]), 4);
+    }
+
+    #[test]
+    fn unchanged_pg_ids_do_not_wake_the_fetchers() {
+        let mut store = ClusterStore::new(
+            ClusterPollingConfig::default(),
+            10,
+            "https://nifi.test:8443".into(),
+        );
+        let mut rx = store.pg_ids_rx.clone();
+        for expect_change in [true, false] {
+            store.apply_update(ClusterUpdate::RootPgStatus(
+                Ok(crate::client::RootPgStatusSnapshot {
+                    process_group_ids: vec!["a".into()],
+                    ..Default::default()
+                }),
+                meta(),
+            ));
+            store.publish_pg_ids();
+            assert_eq!(rx.has_changed().unwrap(), expect_change);
+            rx.mark_unchanged();
+        }
+    }
+
+    #[test]
     fn bulletins_ring_drops_oldest_at_capacity() {
         let mut store = ClusterStore::new(
             ClusterPollingConfig::default(),
@@ -1065,7 +1101,7 @@ mod tests {
         };
         store.apply_update(ClusterUpdate::ClusterNodes(Ok(snap), meta()));
         store.publish_node_addresses();
-        let mut rx = store.node_addresses_receiver();
+        let mut rx = store.node_addresses_rx.clone();
         let addrs = rx.borrow_and_update().clone();
         assert_eq!(addrs, vec!["node1.nifi:8443".to_string()]);
     }
@@ -1097,7 +1133,7 @@ mod tests {
         };
         store.apply_update(ClusterUpdate::SystemDiagnostics(Ok(sysdiag), meta()));
         store.publish_node_addresses();
-        let mut rx = store.node_addresses_receiver();
+        let mut rx = store.node_addresses_rx.clone();
         let addrs = rx.borrow_and_update().clone();
         assert_eq!(addrs, vec!["nifi-2-6-0:8443".to_string()]);
     }
@@ -1105,7 +1141,7 @@ mod tests {
     #[test]
     fn version_control_update_is_applied() {
         use crate::cluster::snapshot::{EndpointState, VersionControlMap, VersionControlSummary};
-        use nifi_rust_client::dynamic::types::VersionControlInformationDtoState;
+        use nifi_rust_client::types::VersionControlInformationDtoState;
         let mut store = ClusterStore::new(
             ClusterPollingConfig::default(),
             5000,

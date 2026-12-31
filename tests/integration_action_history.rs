@@ -4,14 +4,14 @@
 //! processor and that `flow_actions_paginator` returns them filtered by
 //! `sourceId`.
 //!
-//! Gated on `#[ignore]` — run via `./integration-tests/run.sh` or
+//! Gated on `#[ignore]`: run via `./integration-tests/run.sh` or
 //! `cargo test --test integration_action_history -- --ignored` after
 //! bringing up the Docker fixture.
 
 use nifi_lens::client::NifiClient;
 use nifi_lens::client::NodeKind;
 use nifi_lens::client::history::flow_actions_paginator;
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 
 #[path = "common/mod.rs"]
 mod common;
@@ -30,7 +30,6 @@ fn it_context(version: &str) -> ResolvedContext {
         name: context_for(version),
         url: format!("https://localhost:{}", port_for(version)),
         auth: ResolvedAuth::Password { username, password },
-        version_strategy: VersionStrategy::Closest,
         insecure_tls: false,
         ca_cert_path: Some(ca_path.into()),
         proxied_entities_chain: None,

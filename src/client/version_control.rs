@@ -1,7 +1,7 @@
 //! Per-PG version-control fetches. Used by the cluster-store
 //! `VersionControl` fetcher (fan-out via `version_information_batch`)
 //! and the Browser version-control modal worker
-//! (`version_information` + `local_modifications`).
+//! (`version_information_optional` + `local_modifications`).
 
 use crate::client::{NifiClient, classify_or_fallback};
 use crate::cluster::snapshot::{VersionControlMap, VersionControlSummary};
@@ -38,27 +38,6 @@ pub struct RenderedDifference {
 }
 
 impl NifiClient {
-    /// Fetch identity + state for one PG. Errors when the request fails
-    /// for any reason, including "PG not under version control" (returns
-    /// `Err` so callers expecting a versioned PG fail loudly). Use
-    /// `version_information_optional` to distinguish "absent" from "fetch
-    /// error".
-    pub async fn version_information(
-        &self,
-        pg_id: &str,
-    ) -> Result<VersionControlSummary, NifiLensError> {
-        match self.version_information_optional(pg_id).await? {
-            Some(summary) => Ok(summary),
-            None => Err(NifiLensError::VersionInformationFailed {
-                context: self.context_name().to_string(),
-                pg_id: pg_id.to_string(),
-                source: Box::<dyn std::error::Error + Send + Sync>::from(
-                    "process group is not under version control",
-                ),
-            }),
-        }
-    }
-
     /// Fetch identity + state for one PG, returning `Ok(None)` when the
     /// PG is not under version control (NiFi returns 200 with a null
     /// `versionControlInformation` payload, or 404 on some versions).
@@ -200,11 +179,13 @@ impl NifiClient {
 }
 
 fn summary_from_dto(
-    dto: &nifi_rust_client::dynamic::types::VersionControlInformationDto,
+    dto: &nifi_rust_client::types::VersionControlInformationDto,
 ) -> Option<VersionControlSummary> {
-    use nifi_rust_client::dynamic::types::VersionControlInformationDtoState;
-    let state_str = dto.state.as_deref()?;
-    let state = VersionControlInformationDtoState::from_wire(state_str)?;
+    use nifi_rust_client::types::VersionControlInformationDtoState;
+    let state = dto.state.clone()?;
+    if matches!(state, VersionControlInformationDtoState::Unknown(_)) {
+        return None;
+    }
     Some(VersionControlSummary {
         state,
         registry_name: dto.registry_name.clone(),
@@ -226,7 +207,7 @@ mod batch_concurrency_tests {
     //! Validates the `futures::stream::buffer_unordered` primitive that
     //! all three fanout fetchers (version_information_batch,
     //! parameter_context_bindings_batch, run_parallel) compose.
-    //! Stub-future based — no HTTP, no client.
+    //! Stub-future based, no HTTP, no client.
 
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -263,7 +244,7 @@ mod batch_concurrency_tests {
         assert!(max <= 4, "max_seen = {max} exceeds cap of 4");
         assert!(
             max >= 2,
-            "concurrency should actually fire — max_seen = {max}"
+            "concurrency should actually fire, max_seen = {max}"
         );
     }
 }

@@ -1,6 +1,6 @@
 //! Renderer for the Overview tab's top "Components" panel.
 //!
-//! Five-row table — process groups, processors, controller services,
+//! Five-row table, process groups, processors, controller services,
 //! remote process groups, reporting tasks. Display-only; not focusable.
 //! Aligned columns: 2-pad + 20-label + 4-count + 4-gap + repeating
 //! 12-slot (8 label + 4 value).
@@ -19,7 +19,7 @@ use crate::client::{
 use crate::theme;
 use crate::widget::modal::LOADING_LABEL;
 
-/// Five-row Components table — process groups, processors, controller
+/// Five-row Components table, process groups, processors, controller
 /// services, remote process groups, reporting tasks. Display-only; not
 /// focusable.
 ///
@@ -104,8 +104,8 @@ fn controller_services_row(counts: Option<&ControllerServiceCounts>) -> Line<'st
     }
 }
 
-/// Returns `[pad, label-padded-to-20, count-right-aligned-in-4, 4-space-gap]`
-/// — the fixed prefix every row shares.
+/// Returns `[pad, label-padded-to-20, count-right-aligned-in-4, 4-space-gap]`.
+/// The fixed prefix every row shares.
 fn label_and_count(label: &str, count: u32) -> Vec<Span<'static>> {
     vec![
         Span::raw("  "),
@@ -116,7 +116,7 @@ fn label_and_count(label: &str, count: u32) -> Vec<Span<'static>> {
 }
 
 /// One status slot (12 chars total): label left-aligned in 8, value
-/// right-aligned in 4. Returns 2 spans (label, value) — caller adds the gap.
+/// right-aligned in 4. Returns 2 spans (label, value), caller adds the gap.
 fn slot(label: &'static str, value: u32, value_style: Style) -> Vec<Span<'static>> {
     vec![
         Span::styled(format!("{:<8}", label), theme::muted()),

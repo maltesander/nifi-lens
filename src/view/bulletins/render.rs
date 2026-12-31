@@ -5,7 +5,7 @@
 //! ```text
 //! ┌─ Bulletins ──────────────────── last 3s ago ┐
 //! │  [E] [W] [I]  type: All  /foo_     +12 new  │
-//! │  — T type · / text · G group · M mute · c copy · P pause · R clear — │
+//! │ 1·2·3 sev · T type · / text · G group · ... │
 //! ├─────────────────────────────────────────────┤
 //! │ HH:MM:SS  SEV   Source           group  msg │
 //! │ ...                                          │
@@ -32,6 +32,7 @@ use crate::widget::filter_bar::{FilterChip, build_chip_line};
 use crate::widget::modal::LOADING_LABEL;
 use crate::widget::panel::Panel;
 use crate::widget::severity::{format_severity_label, severity_style};
+use crate::widget::text::{clock_time, truncate_to_width};
 
 const FILTER_BAR_ROWS: u16 = 2;
 const DETAIL_PANE_ROWS: u16 = 8;
@@ -148,7 +149,7 @@ fn render_filter_bar(frame: &mut Frame, area: Rect, state: &BulletinsState) {
     row0.push(Span::raw("   "));
     // Text-input display folded into the chip row.
     //
-    // While the user is editing, surface the committed value too —
+    // While the user is editing, surface the committed value too,
     // otherwise a half-typed search "fo" reads as `text: fo_` with
     // no indication that pressing Esc reverts to the prior `bar`
     // filter still in effect. The (was: …) suffix only renders when
@@ -212,7 +213,7 @@ fn render_filter_bar(frame: &mut Frame, area: Rect, state: &BulletinsState) {
         let group_label = state.group_mode.label();
         Line::from(Span::styled(
             format!(
-                "— 1·2·3 sev · T type · / text · G group: {group_label} · M mute · c copy · P pause · R clear —"
+                "— 1·2·3 sev · T type · / text · G group: {group_label} · M mute · c copy · p pause · R clear —"
             ),
             theme::muted(),
         ))
@@ -278,15 +279,10 @@ fn render_list(
         return;
     }
     let visible_rows = area.height.saturating_sub(1) as usize; // subtract 1 for header
-    let scroll_offset = if visible_rows == 0 {
-        0
-    } else if state.selected >= visible_rows {
-        state.selected + 1 - visible_rows
-    } else {
-        0
-    };
+    let selected = state.selected.min(groups.len() - 1);
+    let scroll_offset = (selected + 1).saturating_sub(visible_rows).min(selected);
     let window = &groups[scroll_offset..groups.len().min(scroll_offset + visible_rows)];
-    let selected_in_window = state.selected.saturating_sub(scroll_offset);
+    let selected_in_window = selected - scroll_offset;
     let now = time::OffsetDateTime::now_utc();
     let rows: Vec<Row> = window
         .iter()
@@ -308,18 +304,7 @@ fn render_list(
             let normalized = crate::view::bulletins::state::normalize_dynamic_brackets(stripped);
             let pg_cell = match browser.pg_path(&b.group_id) {
                 Some(path) => Cell::from(truncate_left(&path, 24)),
-                None => {
-                    let tail: String = b
-                        .group_id
-                        .chars()
-                        .rev()
-                        .take(8)
-                        .collect::<String>()
-                        .chars()
-                        .rev()
-                        .collect();
-                    Cell::from(format!("\u{2026}{tail}")).style(theme::muted())
-                }
+                None => Cell::from(format!("\u{2026}{}", tail8(&b.group_id))).style(theme::muted()),
             };
             Row::new(vec![
                 Cell::from(format_bulletin_time(
@@ -330,7 +315,7 @@ fn render_list(
                 )),
                 Cell::from(format_severity_label(&b.level)).style(severity_style(&b.level)),
                 count_cell,
-                Cell::from(truncate_right(&b.source_name, 20)),
+                Cell::from(truncate_to_width(&b.source_name, 20)),
                 pg_cell,
                 Cell::from(normalized),
             ])
@@ -371,7 +356,7 @@ fn render_detail(
         .pg_path(&d.group_id)
         .unwrap_or_else(|| format!("\u{2026}{}", tail8(&d.group_id)));
 
-    // Row 0: header — source · pg path · count · first · last.
+    // Row 0: header: source · pg path · count · first · last.
     let header = Line::from(vec![
         Span::styled(
             d.source_name.clone(),
@@ -390,12 +375,12 @@ fn render_detail(
         ),
         Span::raw(" · "),
         Span::styled(
-            format!("first {}", short_time(&d.first_seen_iso)),
+            format!("first {}", clock_time(&d.first_seen_iso, "")),
             theme::muted(),
         ),
         Span::raw(" · "),
         Span::styled(
-            format!("last {}", short_time(&d.last_seen_iso)),
+            format!("last {}", clock_time(&d.last_seen_iso, "")),
             theme::muted(),
         ),
     ]);
@@ -431,7 +416,7 @@ fn render_detail(
         }
     }
 
-    // Row N: ids line — source id, pg id.
+    // Row N: ids line: source id, pg id.
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
         Span::styled("id  ".to_string(), theme::muted()),
@@ -461,16 +446,6 @@ fn format_bulletin_time(
     match dt {
         Some(dt) => crate::timestamp::format(dt, now, cfg, false),
         None => "--:--:--".to_string(),
-    }
-}
-
-fn truncate_right(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-        out.push('…');
-        out
     }
 }
 
@@ -519,7 +494,7 @@ fn wrap_lines(s: &str, width: usize, max_lines: usize) -> Vec<String> {
             continue;
         }
 
-        // Word doesn't fit on the current line — push current and start a new one.
+        // Word doesn't fit on the current line, push current and start a new one.
         if !current.is_empty() {
             lines.push(std::mem::take(&mut current));
         }
@@ -552,21 +527,11 @@ fn wrap_lines(s: &str, width: usize, max_lines: usize) -> Vec<String> {
 }
 
 /// Last 8 chars of a UUID-ish id, used for muted fallback display.
-/// UTF-8 safe — uses `chars()` to avoid panicking on multi-byte input.
+/// UTF-8 safe, uses `chars()` to avoid panicking on multi-byte input.
 fn tail8(id: &str) -> String {
     let n = id.chars().count();
     let skip = n.saturating_sub(8);
     id.chars().skip(skip).collect()
-}
-
-/// Extract HH:MM:SS from an ISO-8601 / RFC-3339 timestamp string.
-/// Returns `"--:--:--"` on parse failure.
-fn short_time(iso: &str) -> String {
-    let Some(dt) = crate::timestamp::parse_nifi_timestamp(iso) else {
-        return "--:--:--".to_string();
-    };
-    let t = dt.time();
-    format!("{:02}:{:02}:{:02}", t.hour(), t.minute(), t.second())
 }
 
 #[cfg(test)]

@@ -133,9 +133,9 @@ pub enum AxisOutcome {
         users: Vec<TenantRef>,
         groups: Vec<TenantRef>,
     },
-    /// 404 — no policy in the inheritance chain.
+    /// 404: no policy in the inheritance chain.
     None,
-    /// 403 — caller lacks read on `/policies/{...}`.
+    /// 403: caller lacks read on `/policies/{...}`.
     Forbidden,
     /// Network / 5xx. Renders `?` and surfaces a retry hint.
     Error(String),
@@ -183,7 +183,7 @@ pub enum ModalStatus {
     Failed(String),
 }
 
-/// One row in the matrix — an identity (user or group) with its
+/// One row in the matrix, an identity (user or group) with its
 /// per-axis cells.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatrixRow {

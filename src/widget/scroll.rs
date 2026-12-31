@@ -1,5 +1,5 @@
 //! Reusable scroll-offset state for full-screen modals. Designed to
-//! be composed into modal state structs — the modal owns its content
+//! be composed into modal state structs. The modal owns its content
 //! and renders the offset; the widget owns only the math.
 
 use ratatui::Frame;
@@ -72,7 +72,7 @@ impl VerticalScrollState {
         self.offset = 0;
     }
 
-    /// Jump to the bottom — the last row is visible at the bottom
+    /// Jump to the bottom: the last row is visible at the bottom
     /// edge of the viewport.
     pub fn jump_bottom(&mut self, content_rows: usize) {
         self.offset = content_rows.saturating_sub(self.last_viewport_rows);
@@ -97,7 +97,7 @@ impl VerticalScrollState {
     }
 
     /// Clamp `offset` so it never exceeds `content_rows - last_viewport_rows`.
-    /// Called by render after the content's wrapped height is known —
+    /// Called by render after the content's wrapped height is known,
     /// without this, fast paging or window resize can leave the offset
     /// dangling past the end of the content.
     pub fn clamp_to_content(&mut self, content_rows: usize) {
@@ -121,34 +121,6 @@ pub struct BidirectionalScrollState {
 }
 
 impl BidirectionalScrollState {
-    /// Scroll one column left. Clamps to 0.
-    pub fn scroll_left(&mut self) {
-        self.horizontal_offset = self.horizontal_offset.saturating_sub(1);
-    }
-
-    /// Scroll one column right. Clamps to
-    /// `content_cols - last_viewport_body_cols`.
-    pub fn scroll_right(&mut self, content_cols: usize) {
-        let max = content_cols.saturating_sub(self.last_viewport_body_cols);
-        self.horizontal_offset = self.horizontal_offset.saturating_add(1).min(max);
-    }
-
-    /// Page left by one viewport width.
-    pub fn page_left(&mut self) {
-        self.horizontal_offset = self
-            .horizontal_offset
-            .saturating_sub(self.last_viewport_body_cols);
-    }
-
-    /// Page right by one viewport width.
-    pub fn page_right(&mut self, content_cols: usize) {
-        let max = content_cols.saturating_sub(self.last_viewport_body_cols);
-        self.horizontal_offset = self
-            .horizontal_offset
-            .saturating_add(self.last_viewport_body_cols)
-            .min(max);
-    }
-
     /// Reset both axes to 0. Does not change the last-viewport
     /// dimensions (those are set by the next render).
     pub fn reset(&mut self) {
@@ -158,7 +130,7 @@ impl BidirectionalScrollState {
 }
 
 /// Vertical scroll state coupled to a row cursor. The cursor and the
-/// viewport offset are kept in sync — `move_up`/`move_down`/`page_*`/
+/// viewport offset are kept in sync, `move_up`/`move_down`/`page_*`/
 /// `jump_*` adjust both, calling `scroll_to_visible` so the cursor
 /// stays inside the rendered window.
 ///
@@ -252,7 +224,7 @@ mod tests {
 
     #[test]
     fn render_vertical_scrollbar_suppresses_when_content_fits() {
-        // Content fits in viewport — bar should not draw.
+        // Content fits in viewport: bar should not draw.
         let mut term = Terminal::new(TestBackend::new(20, 5)).unwrap();
         term.draw(|f| {
             render_vertical_scrollbar(f, f.area(), 0, 5, 5);
@@ -337,38 +309,6 @@ mod tests {
     }
 
     #[test]
-    fn bidirectional_horizontal_scroll_bounds() {
-        let mut b = BidirectionalScrollState {
-            last_viewport_body_cols: 20,
-            ..Default::default()
-        };
-        // scroll right should advance by 1 and clamp at max
-        for _ in 0..50 {
-            b.scroll_right(30);
-        }
-        assert_eq!(b.horizontal_offset, 10); // 30 - 20
-        // scroll left to 0
-        for _ in 0..50 {
-            b.scroll_left();
-        }
-        assert_eq!(b.horizontal_offset, 0);
-    }
-
-    #[test]
-    fn bidirectional_page_left_right_use_viewport_width() {
-        let mut b = BidirectionalScrollState {
-            last_viewport_body_cols: 20,
-            ..Default::default()
-        };
-        b.page_right(100);
-        assert_eq!(b.horizontal_offset, 20);
-        b.page_right(100);
-        assert_eq!(b.horizontal_offset, 40);
-        b.page_left();
-        assert_eq!(b.horizontal_offset, 20);
-    }
-
-    #[test]
     fn vertical_page_down_with_content_smaller_than_viewport() {
         let mut v = VerticalScrollState {
             offset: 0,
@@ -398,16 +338,6 @@ mod tests {
         };
         v.jump_bottom(5); // content fits; jump_bottom should pin at 0
         assert_eq!(v.offset, 0);
-    }
-
-    #[test]
-    fn bidirectional_page_right_with_content_smaller_than_viewport() {
-        let mut b = BidirectionalScrollState {
-            last_viewport_body_cols: 20,
-            ..Default::default()
-        };
-        b.page_right(10); // content fits
-        assert_eq!(b.horizontal_offset, 0);
     }
 
     #[test]

@@ -7,7 +7,7 @@
 
 use std::time::SystemTime;
 
-use nifi_rust_client::dynamic::types::{LineageDto, LineageEntity, LineageRequestDto};
+use nifi_rust_client::types::{LineageDto, LineageEntity, LineageRequestDto};
 
 use crate::client::NifiClient;
 use crate::client::classify_or_fallback;
@@ -46,7 +46,11 @@ pub struct LineageSnapshot {
 
 #[derive(Debug, Clone)]
 pub struct ProvenanceEventSummary {
+    /// Counted by each node on its own, so it only identifies an event together
+    /// with `cluster_node_id`.
     pub event_id: i64,
+    /// The node that recorded the event. `None` for a standalone NiFi.
+    pub cluster_node_id: Option<String>,
     pub event_time_iso: String,
     pub event_type: String,
     pub component_id: String,
@@ -56,6 +60,13 @@ pub struct ProvenanceEventSummary {
     pub flow_file_uuid: String,
     pub relationship: Option<String>,
     pub details: Option<String>,
+}
+
+impl ProvenanceEventSummary {
+    /// Compares the id and the node, because each node counts on its own.
+    pub fn is_same_event(&self, other: &Self) -> bool {
+        self.event_id == other.event_id && self.cluster_node_id == other.cluster_node_id
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -172,7 +183,7 @@ pub struct ContentRangeSnapshot {
     /// when the server reached end-of-claim.
     pub bytes: Vec<u8>,
     /// True iff `bytes.len() < requested_len`, i.e. the server sent
-    /// fewer bytes than asked for — treated as end-of-claim by the
+    /// fewer bytes than asked for: treated as end-of-claim by the
     /// modal reducer.
     pub eof: bool,
 }
@@ -230,7 +241,10 @@ impl NifiClient {
         })
     }
 
-    /// Submits a lineage query for the given flowfile UUID.
+    /// Submits a lineage query for the given flowfile UUID to one node.
+    ///
+    /// A cluster needs a node, and that node only knows its own events. See
+    /// [`connected_node_ids`](Self::connected_node_ids).
     ///
     /// Maps `POST /nifi-api/provenance/lineage` with a `FLOWFILE` request body
     /// and returns `(query_id, cluster_node_id)`. The `cluster_node_id` is
@@ -240,6 +254,7 @@ impl NifiClient {
     pub async fn submit_lineage(
         &self,
         flow_file_uuid: &str,
+        cluster_node_id: Option<&str>,
     ) -> Result<(String, Option<String>), NifiLensError> {
         tracing::debug!(
             context = %self.context_name(),
@@ -248,11 +263,9 @@ impl NifiClient {
         );
 
         let mut request = LineageRequestDto::default();
-        request.lineage_request_type = Some("FLOWFILE".to_string());
+        request.lineage_request_type = Some("FLOWFILE".into());
         request.uuid = Some(flow_file_uuid.to_string());
-        // In clustered mode NiFi rejects lineage submissions that don't
-        // name a node; DynamicClient pins this at login.
-        request.cluster_node_id = self.inner.cluster_node_id().map(String::from);
+        request.cluster_node_id = cluster_node_id.map(String::from);
 
         let mut lineage_dto = LineageDto::default();
         lineage_dto.request = Some(request);
@@ -325,7 +338,7 @@ impl NifiClient {
 
         if finished {
             let nodes = dto.results.and_then(|r| r.nodes).unwrap_or_default();
-            let events = nodes_to_events(nodes);
+            let events = nodes_to_events(nodes, cluster_node_id);
             Ok(LineagePoll::Finished(LineageSnapshot {
                 events,
                 percent_completed: percent,
@@ -339,13 +352,13 @@ impl NifiClient {
     /// Fetches the full detail of a single provenance event by its numeric ID.
     ///
     /// Maps `GET /nifi-api/provenance-events/{id}` into a [`ProvenanceEventDetail`].
-    /// Errors are classified via `classify_or_fallback`. Uses the dynamic
-    /// client's pinned `cluster_node_id`; for an explicit override (e.g.,
-    /// the watch worker addressing the node that emitted the event id) use
-    /// [`NifiClient::fetch_provenance_event_detail`].
+    /// `cluster_node_id` must be the node of the event. With another node
+    /// NiFi returns a different event that has the same id. Errors are
+    /// classified via `classify_or_fallback`.
     pub async fn get_provenance_event(
         &self,
         event_id: i64,
+        cluster_node_id: Option<&str>,
     ) -> Result<ProvenanceEventDetail, NifiLensError> {
         tracing::debug!(
             context = %self.context_name(),
@@ -356,7 +369,7 @@ impl NifiClient {
         let dto = self
             .inner
             .provenanceevents()
-            .get_provenance_event(&event_id.to_string(), self.inner.cluster_node_id())
+            .get_provenance_event(&event_id.to_string(), cluster_node_id)
             .await
             .map_err(|err| {
                 classify_or_fallback(self.context_name(), Box::new(err), |source| {
@@ -413,6 +426,7 @@ impl NifiClient {
     pub async fn provenance_content(
         &self,
         event_id: i64,
+        cluster_node_id: Option<&str>,
         side: ContentSide,
         max_bytes: Option<usize>,
     ) -> Result<ContentSnapshot, NifiLensError> {
@@ -426,7 +440,6 @@ impl NifiClient {
 
         let id_str = event_id.to_string();
         let events_api = self.inner.provenanceevents();
-        let cluster_node_id = self.inner.cluster_node_id();
         // NiFi treats the Range header's end value as exclusive (returns
         // `last - first` bytes), unlike RFC 7233's inclusive semantics. Ask
         // for one byte past the cap so we receive exactly `n` bytes back.
@@ -484,6 +497,7 @@ impl NifiClient {
     pub async fn provenance_content_stream(
         &self,
         event_id: i64,
+        cluster_node_id: Option<&str>,
         side: ContentSide,
     ) -> Result<nifi_rust_client::BytesStream, NifiLensError> {
         tracing::debug!(
@@ -495,7 +509,6 @@ impl NifiClient {
 
         let id_str = event_id.to_string();
         let events_api = self.inner.provenanceevents();
-        let cluster_node_id = self.inner.cluster_node_id();
 
         let stream = match side {
             ContentSide::Input => {
@@ -526,13 +539,14 @@ impl NifiClient {
     /// Fetches a byte range `[offset, offset + len)` of a provenance
     /// event's content. NiFi treats the `Range` header's end value as
     /// exclusive (unlike RFC 7233), so we ask for `bytes={offset}-{end}`
-    /// with `end = offset + len` — the server returns exactly `len` bytes
+    /// with `end = offset + len`. The server returns exactly `len` bytes
     /// unless it reaches EOF first.
     ///
     /// Errors map to `NifiLensError::ProvenanceContentFetchFailed`.
     pub async fn provenance_content_range(
         &self,
         event_id: i64,
+        cluster_node_id: Option<&str>,
         side: ContentSide,
         offset: usize,
         len: usize,
@@ -548,13 +562,12 @@ impl NifiClient {
 
         let id_str = event_id.to_string();
         let events_api = self.inner.provenanceevents();
-        let cluster_node_id = self.inner.cluster_node_id();
         // `offset + len` can overflow on pathological inputs; saturate so the
         // server returns a short read (treated as EOF) rather than panic.
         let end = offset.saturating_add(len);
         let range = format!("bytes={offset}-{end}");
 
-        let bytes = match side {
+        let mut bytes = match side {
             ContentSide::Input => {
                 events_api
                     .get_input_content(&id_str, cluster_node_id, Some(&range))
@@ -578,6 +591,7 @@ impl NifiClient {
         })?;
 
         let eof = bytes.len() < len;
+        bytes.truncate(len);
 
         Ok(ContentRangeSnapshot {
             event_id,
@@ -601,11 +615,12 @@ pub use content::{
 /// Filters to nodes whose `type` field equals `"EVENT"`, sorts ascending by
 /// `millis`, and maps each to a [`ProvenanceEventSummary`].
 pub(crate) fn nodes_to_events(
-    nodes: Vec<nifi_rust_client::dynamic::types::ProvenanceNodeDto>,
+    nodes: Vec<nifi_rust_client::types::ProvenanceNodeDto>,
+    cluster_node_id: Option<&str>,
 ) -> Vec<ProvenanceEventSummary> {
     let mut events: Vec<_> = nodes
         .into_iter()
-        .filter(|n| n.r#type.as_deref() == Some("EVENT"))
+        .filter(|n| n.r#type.as_ref().map(|v| v.as_str()) == Some("EVENT"))
         .collect();
     events.sort_by_key(|n| n.millis.unwrap_or(0));
     events
@@ -615,6 +630,7 @@ pub(crate) fn nodes_to_events(
             // provenance event id serialized as a string; parse it so
             // the detail fetch can target the right event.
             event_id: n.id.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0),
+            cluster_node_id: cluster_node_id.map(String::from),
             event_time_iso: n.timestamp.unwrap_or_default(),
             event_type: n.event_type.unwrap_or_default(),
             component_id: String::new(),
@@ -629,10 +645,11 @@ pub(crate) fn nodes_to_events(
 }
 
 pub(crate) fn summary_from_dto(
-    dto: nifi_rust_client::dynamic::types::ProvenanceEventDto,
+    dto: nifi_rust_client::types::ProvenanceEventDto,
 ) -> ProvenanceEventSummary {
     ProvenanceEventSummary {
         event_id: dto.event_id.unwrap_or(0),
+        cluster_node_id: dto.cluster_node_id,
         event_time_iso: dto.event_time.unwrap_or_default(),
         event_type: dto.event_type.unwrap_or_default(),
         component_id: dto.component_id.unwrap_or_default(),
@@ -647,12 +664,9 @@ pub(crate) fn summary_from_dto(
 
 /// Convert a raw `ProvenanceEventDto` into a fully-populated
 /// [`ProvenanceEventDetail`] (summary + attribute triples + content
-/// availability + claim sizes + transit URI). Pure; no I/O. Shared
-/// between `NifiClient::get_provenance_event` and
-/// `NifiClient::fetch_provenance_event_detail` so the round-trip
-/// shape is locked once.
+/// availability + claim sizes + transit URI). Pure; no I/O.
 pub(crate) fn event_detail_from_dto(
-    dto: nifi_rust_client::dynamic::types::ProvenanceEventDto,
+    dto: nifi_rust_client::types::ProvenanceEventDto,
 ) -> ProvenanceEventDetail {
     let input_available = dto.input_content_available.unwrap_or(false);
     let output_available = dto.output_content_available.unwrap_or(false);
@@ -695,27 +709,27 @@ mod tests {
 
     #[test]
     fn nodes_to_events_parses_event_id_from_node_id() {
-        use nifi_rust_client::dynamic::types::ProvenanceNodeDto;
+        use nifi_rust_client::types::ProvenanceNodeDto;
 
         let mut earlier = ProvenanceNodeDto::default();
-        earlier.r#type = Some("EVENT".to_string());
+        earlier.r#type = Some("EVENT".into());
         earlier.id = Some("42".to_string());
         earlier.event_type = Some("RECEIVE".to_string());
         earlier.millis = Some(1_000);
         earlier.flow_file_uuid = Some("uuid-a".to_string());
 
         let mut later = ProvenanceNodeDto::default();
-        later.r#type = Some("EVENT".to_string());
+        later.r#type = Some("EVENT".into());
         later.id = Some("99".to_string());
         later.event_type = Some("DROP".to_string());
         later.millis = Some(2_000);
         later.flow_file_uuid = Some("uuid-b".to_string());
 
         let mut flowfile = ProvenanceNodeDto::default();
-        flowfile.r#type = Some("FLOWFILE".to_string());
+        flowfile.r#type = Some("FLOWFILE".into());
         flowfile.id = Some("should-be-filtered".to_string());
 
-        let events = nodes_to_events(vec![later, earlier, flowfile]);
+        let events = nodes_to_events(vec![later, earlier, flowfile], Some("node-1"));
 
         assert_eq!(events.len(), 2, "FLOWFILE nodes must be filtered out");
         assert_eq!(
@@ -730,15 +744,15 @@ mod tests {
 
     #[test]
     fn nodes_to_events_unparseable_id_falls_back_to_zero() {
-        use nifi_rust_client::dynamic::types::ProvenanceNodeDto;
+        use nifi_rust_client::types::ProvenanceNodeDto;
 
         let mut node = ProvenanceNodeDto::default();
-        node.r#type = Some("EVENT".to_string());
+        node.r#type = Some("EVENT".into());
         node.id = Some("not-a-number".to_string());
         node.event_type = Some("RECEIVE".to_string());
         node.millis = Some(0);
 
-        let events = nodes_to_events(vec![node]);
+        let events = nodes_to_events(vec![node], Some("node-1"));
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].event_id, 0);
     }
@@ -746,7 +760,7 @@ mod tests {
     /// Build a `NifiClient` backed by a wiremock `MockServer`.
     ///
     /// Mounts a `/nifi-api/flow/about` stub returning version `2.6.0` so that
-    /// `detect_version` succeeds. The caller mounts additional stubs before
+    /// `server_version` succeeds. The caller mounts additional stubs before
     /// (or after) calling this helper.
     async fn test_client(server: &wiremock::MockServer) -> crate::client::NifiClient {
         wiremock::Mock::given(wiremock::matchers::method("GET"))
@@ -761,9 +775,9 @@ mod tests {
 
         let inner = nifi_rust_client::NifiClientBuilder::new(&server.uri())
             .expect("builder")
-            .build_dynamic()
-            .expect("dynamic client");
-        inner.detect_version().await.expect("detect_version");
+            .build()
+            .expect("client");
+        inner.server_version().await.expect("server_version");
         let version = semver::Version::parse("2.6.0").expect("parse");
         crate::client::NifiClient::from_parts(inner, "test", version)
     }
@@ -789,7 +803,7 @@ mod tests {
 
         let client = test_client(&server).await;
         let mut stream = client
-            .provenance_content_stream(42, ContentSide::Output)
+            .provenance_content_stream(42, None, ContentSide::Output)
             .await
             .expect("stream open should succeed");
 
@@ -830,7 +844,7 @@ mod tests {
 
         let client = test_client(&server).await;
         let snap = client
-            .provenance_content(7, ContentSide::Input, None)
+            .provenance_content(7, None, ContentSide::Input, None)
             .await
             .expect("fetch should succeed");
         assert_eq!(snap.bytes_fetched, 4);
@@ -856,7 +870,7 @@ mod tests {
 
         let client = test_client(&server).await;
         let snap = client
-            .provenance_content(8, ContentSide::Output, Some(1024))
+            .provenance_content(8, None, ContentSide::Output, Some(1024))
             .await
             .expect("fetch should succeed");
         assert_eq!(snap.bytes_fetched, 1024);
@@ -882,7 +896,7 @@ mod tests {
 
         let client = test_client(&server).await;
         let snap = client
-            .provenance_content(9, ContentSide::Output, Some(1024))
+            .provenance_content(9, None, ContentSide::Output, Some(1024))
             .await
             .expect("fetch should succeed");
         assert_eq!(snap.bytes_fetched, 800);
@@ -903,7 +917,7 @@ mod tests {
 
         let client = test_client(&server).await;
         let snap = client
-            .provenance_content_range(42, ContentSide::Output, 1024, 1024)
+            .provenance_content_range(42, None, ContentSide::Output, 1024, 1024)
             .await
             .unwrap();
         assert_eq!(snap.offset, 1024);
@@ -924,7 +938,7 @@ mod tests {
 
         let client = test_client(&server).await;
         let snap = client
-            .provenance_content_range(9, ContentSide::Input, 0, 1024)
+            .provenance_content_range(9, None, ContentSide::Input, 0, 1024)
             .await
             .unwrap();
         assert_eq!(snap.bytes.len(), 300);
@@ -944,7 +958,7 @@ mod tests {
 
         let client = test_client(&server).await;
         let err = client
-            .provenance_content_range(3, ContentSide::Input, 0, 512)
+            .provenance_content_range(3, None, ContentSide::Input, 0, 512)
             .await
             .unwrap_err();
         assert!(matches!(

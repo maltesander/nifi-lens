@@ -125,7 +125,7 @@ fn expanded_set_is_preserved_by_id_across_arena_rebuild() {
     // hidden; upd (arena 4) is visible because ingest is expanded.
     assert_eq!(s.visible, vec![0, 1, 5, 3, 4]);
 
-    // Re-apply the same snapshot — indices stay the same, but the
+    // Re-apply the same snapshot, indices stay the same, but the
     // retranslation path still runs.
     apply_tree_snapshot(&mut s, demo_snap());
     assert!(s.expanded.contains(&3));
@@ -192,7 +192,7 @@ fn detail_focus_is_preserved_when_selected_node_persists_across_arena_rebuild() 
 
     // Simulate the user descending into the detail pane and scrolling
     // around: focus on Properties (idx 0), row cursor at 3, horizontal
-    // offset 5 — the state every periodic ClusterChanged tick would
+    // offset 5, the state every periodic update would
     // otherwise wipe.
     s.detail_focus = DetailFocus::Section {
         idx: 0,
@@ -201,7 +201,7 @@ fn detail_focus_is_preserved_when_selected_node_persists_across_arena_rebuild() 
     };
 
     // Re-apply the same snapshot (mirrors a periodic
-    // ClusterChanged(RootPgStatus) arena rebuild while Browser is the
+    // `RootPgStatus` arena rebuild while Browser is the
     // active tab).
     apply_tree_snapshot(&mut s, demo_snap());
 
@@ -237,7 +237,7 @@ fn detail_focus_resets_to_tree_when_selected_node_is_gone_after_rebuild() {
         x_offsets: [0; MAX_DETAIL_SECTIONS],
     };
 
-    // Rebuild without "gen" — selection falls back to root (different
+    // Rebuild without "gen", selection falls back to root (different
     // node), so any carried-over section idx would be meaningless.
     apply_tree_snapshot(
         &mut s,
@@ -419,7 +419,7 @@ fn selection_change_sets_pending_detail_and_pushes_request() {
 fn selecting_rpg_emits_detail_fetch_request() {
     // Arena: root PG (0) with one RPG child (1). Selecting the RPG row
     // must enqueue a `DetailRequest` on `detail_tx` with the matching
-    // (kind, id), the same mechanism processor selection uses — the
+    // (kind, id), the same mechanism processor selection uses. The
     // worker arm dispatches on `NodeKind::RemoteProcessGroup`.
     let mut s = BrowserState::new();
     apply_tree_snapshot(&mut s, snap(vec![pg("root", None, 0), rpg("rpg-1", 0)]));
@@ -557,7 +557,7 @@ fn flow_index_is_rebuilt_fresh_on_every_snapshot() {
     apply_tree_snapshot(&mut s, demo_snap());
     let idx1 = build_flow_index(&s);
     // B3: folders are filtered out of the fuzzy-find flow index, so
-    // the synthesized Queues folder does not contribute an entry —
+    // the synthesized Queues folder does not contribute an entry,
     // we see the 5 raw nodes only.
     assert_eq!(idx1.entries.len(), 5);
     let shifted = snap(vec![pg("root", None, 2), proc("only", 0, "Running")]);
@@ -1321,72 +1321,6 @@ fn focused_row_copy_value_pg_controller_services() {
 }
 
 #[test]
-fn focused_row_source_id_pg_recent_bulletins_returns_nth_newest_source() {
-    use crate::client::{BulletinSnapshot, NodeKind, NodeStatusSummary, ProcessGroupDetail};
-    use std::collections::VecDeque;
-
-    let mut s = BrowserState::new();
-    s.nodes.push(TreeNode {
-        parent: None,
-        children: vec![],
-        kind: NodeKind::ProcessGroup,
-        id: "pg-1".into(),
-        group_id: String::new(),
-        name: "pg-1".into(),
-        status_summary: NodeStatusSummary::ProcessGroup {
-            running: 0,
-            stopped: 0,
-            invalid: 0,
-            disabled: 0,
-        },
-        parameter_context_ref: None,
-    });
-    s.visible = vec![0];
-    s.selected = 0;
-    s.details.insert(
-        0,
-        NodeDetail::ProcessGroup(ProcessGroupDetail {
-            id: "pg-1".into(),
-            name: "pg-1".into(),
-            parent_group_id: None,
-            running: 0,
-            stopped: 0,
-            invalid: 0,
-            disabled: 0,
-            active_threads: 0,
-            flow_files_queued: 0,
-            bytes_queued: 0,
-            queued_display: "".into(),
-            controller_services: vec![],
-        }),
-    );
-    // Focus is PG's RecentBulletins section (idx 2).
-    s.detail_focus = DetailFocus::Section {
-        idx: 2,
-        rows: [0, 0, 1, 0, 0],
-        x_offsets: [0; MAX_DETAIL_SECTIONS],
-    };
-
-    // Ring: older → newer. Newest-first iteration should be [b3, b2, b1].
-    let mut ring: VecDeque<BulletinSnapshot> = VecDeque::new();
-    for (i, src) in ["p1", "p2", "p3"].iter().enumerate() {
-        ring.push_back(BulletinSnapshot {
-            id: (10 + i) as i64,
-            level: "INFO".into(),
-            message: format!("m{i}"),
-            source_id: (*src).into(),
-            source_name: (*src).into(),
-            source_type: "PROCESSOR".into(),
-            group_id: "pg-1".into(),
-            timestamp_iso: "".into(),
-            timestamp_human: "".into(),
-        });
-    }
-    // Row 1 newest-first → p2.
-    assert_eq!(s.focused_row_source_id(&ring).as_deref(), Some("p2"),);
-}
-
-#[test]
 fn drill_into_group_expands_ancestors_and_selects_child() {
     use crate::client::{NodeKind, NodeStatusSummary};
 
@@ -1748,7 +1682,6 @@ fn connections_for_processor_splits_in_and_out_edges() {
         .iter()
         .find(|e| e.direction == EdgeDirection::Out)
         .expect("A has outgoing edge A→B");
-    assert_eq!(out.connection_id, "conn-ab");
     assert_eq!(out.opposite_id, "proc-B");
     assert_eq!(out.opposite_name, "B");
     assert_eq!(out.queued_display, "3 / 1KB");
@@ -1774,7 +1707,7 @@ fn connections_for_processor_falls_back_to_empty_group_id_for_unresolvable_oppos
     use crate::view::browser::state::TreeNode;
 
     let mut s = BrowserState::new();
-    // Only a connection — neither endpoint exists in the arena.
+    // Only a connection: neither endpoint exists in the arena.
     s.nodes.push(TreeNode {
         parent: None,
         children: vec![],
@@ -2053,7 +1986,7 @@ fn rebuild_arena_from_cluster_uses_snapshot_root_pg() {
 #[test]
 fn rebuild_arena_on_loading_snapshot_preserves_prior_arena() {
     // A `Loading` root_pg_status slot (pre-first-fetch) must leave
-    // the existing arena untouched — the Browser UI continues
+    // the existing arena untouched. The Browser UI continues
     // rendering whatever it had last instead of blanking out.
     use crate::cluster::snapshot::{ClusterSnapshot, EndpointState, FetchMeta};
     use std::time::{Duration, Instant};
@@ -2143,7 +2076,7 @@ fn version_control_for_returns_summary_when_present() {
     use crate::cluster::snapshot::{
         ClusterSnapshot, EndpointState, FetchMeta, VersionControlMap, VersionControlSummary,
     };
-    use nifi_rust_client::dynamic::types::VersionControlInformationDtoState;
+    use nifi_rust_client::types::VersionControlInformationDtoState;
 
     let mut snap = ClusterSnapshot::default();
     let mut map = VersionControlMap::default();
@@ -2191,7 +2124,7 @@ fn redraw_version_control_stamps_pg_entries_only() {
         EndpointState, FetchMeta, VersionControlMap, VersionControlSummary,
     };
     use crate::view::browser::state::{TreeNode, build_flow_index};
-    use nifi_rust_client::dynamic::types::VersionControlInformationDtoState;
+    use nifi_rust_client::types::VersionControlInformationDtoState;
 
     // Build an AppState and seed the browser arena with one PG and one
     // Processor so the flow index has both kinds.
@@ -2298,7 +2231,7 @@ fn redraw_version_control_clears_when_endpoint_loading() {
     // Pre-stamp a value to prove redraw clears it on Loading.
     let entries = &mut s.flow_index.as_mut().unwrap().entries;
     entries[0].version_state =
-        Some(nifi_rust_client::dynamic::types::VersionControlInformationDtoState::Stale);
+        Some(nifi_rust_client::types::VersionControlInformationDtoState::Stale);
 
     let snap = crate::cluster::snapshot::ClusterSnapshot::default();
     crate::view::browser::state::redraw_version_control(&mut s, &snap);
@@ -2339,7 +2272,7 @@ fn seed_one_pg(state: &mut BrowserState, id: &str, name: &str) {
 
 fn snapshot_with_versioned_pg(
     pg_id: &str,
-    state: nifi_rust_client::dynamic::types::VersionControlInformationDtoState,
+    state: nifi_rust_client::types::VersionControlInformationDtoState,
 ) -> crate::cluster::snapshot::ClusterSnapshot {
     use crate::cluster::snapshot::{
         ClusterSnapshot, EndpointState, FetchMeta, VersionControlMap, VersionControlSummary,
@@ -2373,7 +2306,7 @@ fn snapshot_with_versioned_pg(
 
 #[test]
 fn open_version_control_modal_captures_pg_id_and_identity() {
-    use nifi_rust_client::dynamic::types::VersionControlInformationDtoState;
+    use nifi_rust_client::types::VersionControlInformationDtoState;
 
     let mut state = BrowserState::new();
     seed_one_pg(&mut state, "pg-1", "ingest");
@@ -2491,7 +2424,7 @@ fn modal_failed_event_with_matching_pg_id_marks_diffs_failed() {
         }
         other => panic!("expected Failed(...), got {:?}", other),
     }
-    // Identity is unchanged — failure path doesn't touch it.
+    // Identity is unchanged: failure path doesn't touch it.
     // (Pending tests already cover the initial-identity-None state.)
 }
 
@@ -2506,7 +2439,7 @@ fn modal_failed_event_with_mismatched_pg_id_is_ignored() {
     ));
     state.apply_version_control_modal_failed("pg-OTHER".into(), "ignored failure".into());
 
-    // Mismatched pg_id: modal stays in Pending — failure was for a stale fetch.
+    // Mismatched pg_id: modal stays in Pending, failure was for a stale fetch.
     assert!(matches!(
         state.version_modal.as_ref().unwrap().differences,
         VersionControlDifferenceLoad::Loading
@@ -2518,7 +2451,7 @@ fn modal_failed_after_identity_loaded_preserves_identity() {
     use crate::client::FlowComparisonGrouped;
     use crate::cluster::snapshot::VersionControlSummary;
     use crate::view::browser::state::{VersionControlDifferenceLoad, VersionControlModalState};
-    use nifi_rust_client::dynamic::types::VersionControlInformationDtoState;
+    use nifi_rust_client::types::VersionControlInformationDtoState;
 
     let mut state = BrowserState::new();
     state.version_modal = Some(VersionControlModalState::pending(
@@ -2640,7 +2573,7 @@ fn close_modal_clears_handle_field() {
         "ingest".into(),
         None,
     ));
-    // We don't actually spawn a task — the abort path is a no-op when
+    // We don't actually spawn a task. The abort path is a no-op when
     // the handle is `None`. The contract being verified is that
     // `close_version_control_modal` clears both the modal and its
     // handle field, leaving the state ready for a fresh open.
@@ -2902,7 +2835,7 @@ fn apply_parameter_context_bindings_does_not_touch_non_pg_nodes() {
         }),
     );
     // Also add an entry for "proc-x" so the kind guard is the sole
-    // discriminant — without it the Processor would be stamped.
+    // discriminant, without it the Processor would be stamped.
     by_pg_id.insert(
         "proc-x".to_string(),
         Some(ParameterContextRef {
@@ -3013,7 +2946,7 @@ fn open_sparkline_for_selection_aborts_previous_handle() {
         });
         s.sparkline_handle = Some(crate::app::worker::AbortOnDrop::new(h1));
 
-        // Open a new selection — old handle must be aborted, slot cleared.
+        // Open a new selection: old handle must be aborted, slot cleared.
         s.open_sparkline_for_selection(ComponentKind::Processor, "p-2".into());
         assert!(
             s.sparkline_handle.is_none(),
@@ -3324,7 +3257,7 @@ mod access_modal_search {
         let mut s = crate::view::browser::state::BrowserState::default();
         open_loaded(&mut s);
         // Cursor starts at 0 (alice). Commit a query whose first match
-        // is on row 2 (ops-team) — cursor must follow.
+        // is on row 2 (ops-team), cursor must follow.
         s.access_modal_search_open();
         for ch in "ops".chars() {
             s.access_modal_search_push(ch);

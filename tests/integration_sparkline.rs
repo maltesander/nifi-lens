@@ -1,7 +1,7 @@
 //! Integration test for the status-history client helper against the
 //! live `nifilens-fixture-v8` cluster. Verifies that the seeder's
 //! orders-pipeline/transform UpdateRecord-fx-rate processor returns at least one bucket
-//! after a brief warm-up — exercising the `/flow/{type}/{id}/status/history`
+//! after a brief warm-up: exercising the `/flow/{type}/{id}/status/history`
 //! dispatcher path on both fixture NiFi versions.
 //!
 //! `UpdateRecord-fx-rate` is on the headline traffic path
@@ -11,14 +11,14 @@
 //! never see flowfiles and can be empty in clustered NiFi for several
 //! snapshot intervals.
 //!
-//! Gated on `#[ignore]` — run via `./integration-tests/run.sh` or
+//! Gated on `#[ignore]`: run via `./integration-tests/run.sh` or
 //! `cargo test --test integration_sparkline -- --ignored` after
 //! bringing up the Docker fixture.
 
 use nifi_lens::client::NifiClient;
 use nifi_lens::client::NodeKind;
 use nifi_lens::client::history::{ComponentKind, status_history};
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 
 #[path = "common/mod.rs"]
 mod common;
@@ -34,7 +34,6 @@ fn it_context(version: &str) -> ResolvedContext {
         name: context_for(version),
         url: format!("https://localhost:{}", port_for(version)),
         auth: ResolvedAuth::Password { username, password },
-        version_strategy: VersionStrategy::Closest,
         insecure_tls: false,
         ca_cert_path: Some(ca_path.into()),
         proxied_entities_chain: None,
@@ -113,8 +112,8 @@ async fn integration_sparkline_status_history_returns_buckets() {
 
         // NiFi flushes the component-status repository every
         // `nifi.components.status.snapshot.frequency` (default 1 min).
-        // On the 2-node 2.10.0 cluster the first bucket can take up to a
-        // full snapshot interval after seeding — poll instead of asserting
+        // On the 2-node 2.13.0 cluster the first bucket can take up to a
+        // full snapshot interval after seeding: poll instead of asserting
         // immediately.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
         let series = loop {

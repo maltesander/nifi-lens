@@ -10,7 +10,9 @@ use super::{AppState, Modal, ViewId};
 pub fn collect_hints(state: &AppState) -> Vec<crate::widget::hint_bar::HintSpan> {
     use std::borrow::Cow;
 
-    use crate::input::{AppAction, BrowserVerb, BulletinsVerb, EventsVerb, TracerVerb, Verb};
+    use crate::input::{
+        AppAction, BrowserVerb, BulletinsVerb, EventsVerb, EventsWatchVerb, TracerVerb, Verb,
+    };
     use crate::widget::hint_bar::HintSpan;
 
     // Modal-priority hints remain hand-written because they're short
@@ -23,7 +25,7 @@ pub fn collect_hints(state: &AppState) -> Vec<crate::widget::hint_bar::HintSpan>
     // The keymap is bypassed in this mode; the hint bar advertises
     // the conventional type/apply/cancel contract.
     if state.text_input_is_active() {
-        return vec![
+        let mut out = vec![
             HintSpan {
                 key: Cow::Borrowed("type"),
                 action: Cow::Borrowed("filter"),
@@ -40,11 +42,21 @@ pub fn collect_hints(state: &AppState) -> Vec<crate::widget::hint_bar::HintSpan>
                 enabled: true,
             },
         ];
+        if input_has_clipboard(state) {
+            for action in [AppAction::Paste, AppAction::Cut] {
+                out.push(HintSpan {
+                    key: Cow::Owned(action.chord().display()),
+                    action: Cow::Borrowed(action.hint()),
+                    enabled: true,
+                });
+            }
+        }
+        return out;
     }
 
     // Default path: tab-specific verbs only. General navigation,
     // history, tab cycling, fuzzy find, quit, and the help modal are
-    // documented via `?` — no point repeating them in every frame.
+    // listed in the help modal (`?`).
     let ctx = crate::input::HintContext::new(state);
     let mut out: Vec<HintSpan> = Vec::new();
 
@@ -63,7 +75,7 @@ pub fn collect_hints(state: &AppState) -> Vec<crate::widget::hint_bar::HintSpan>
         });
     }
 
-    // Per-view verbs — these are the tab-specific commands. Disabled
+    // Per-view verbs. These are the tab-specific commands. Disabled
     // verbs (e.g. Browser Properties with no eligible selection) stay
     // in the bar but render dim, so users learn what's possible.
     match state.current_tab {
@@ -142,8 +154,19 @@ pub fn collect_hints(state: &AppState) -> Vec<crate::widget::hint_bar::HintSpan>
             }
         }
         ViewId::Events => {
-            for &v in EventsVerb::all() {
-                push_verb(&mut out, v, &ctx);
+            if state.events.watch().is_some() {
+                for &v in EventsWatchVerb::all() {
+                    push_verb(&mut out, v, &ctx);
+                }
+            } else {
+                for &v in EventsVerb::all() {
+                    push_verb(&mut out, v, &ctx);
+                }
+                out.push(HintSpan {
+                    key: Cow::Owned(EventsWatchVerb::EditPredicate.chord().display()),
+                    action: Cow::Borrowed("watch"),
+                    enabled: true,
+                });
             }
         }
         ViewId::Tracer => {
@@ -151,7 +174,7 @@ pub fn collect_hints(state: &AppState) -> Vec<crate::widget::hint_bar::HintSpan>
                 push_verb(&mut out, v, &ctx);
             }
             // Override the "save" hint label when the content pane shows a
-            // truncated preview — append "(fetches full <total>)" so the user
+            // truncated preview, append "(fetches full <total>)" so the user
             // knows the save action will re-fetch the complete content.
             let save_label: Option<Cow<'static, str>> = {
                 use crate::client::ContentSide;
@@ -192,7 +215,7 @@ pub fn collect_hints(state: &AppState) -> Vec<crate::widget::hint_bar::HintSpan>
         }
     }
 
-    // Cross-tab goto — show when the current selection has at least one
+    // Cross-tab goto, show when the current selection has at least one
     // actionable destination so the bar doesn't advertise a dead combo.
     push_verb(&mut out, AppAction::Goto, &ctx);
 
@@ -202,6 +225,17 @@ pub fn collect_hints(state: &AppState) -> Vec<crate::widget::hint_bar::HintSpan>
     // find, context switcher) lives in the help modal.
 
     out
+}
+
+/// True when the active text input handles paste and cut. The search inputs
+/// inside modals do not.
+fn input_has_clipboard(state: &AppState) -> bool {
+    match state.current_tab {
+        ViewId::Events => true,
+        ViewId::Bulletins => state.bulletins.text_input.is_some(),
+        ViewId::Tracer => state.tracer.content_modal.is_none(),
+        ViewId::Overview | ViewId::Browser => false,
+    }
 }
 
 fn modal_hints(modal: &Modal) -> Vec<crate::widget::hint_bar::HintSpan> {
@@ -332,7 +366,7 @@ mod tests {
     use crate::app::state::tests::fresh_state;
 
     /// On a PG row with a bound parameter context, only `p param` should
-    /// appear — not a second `p props` — and it should be enabled.
+    /// appear, not a second `p props`, and it should be enabled.
     #[test]
     fn browser_hint_bar_deduplicates_p_chord_on_pg_row() {
         use crate::client::{NodeKind, NodeStatusSummary, RawNode, RecursiveSnapshot};
@@ -373,7 +407,7 @@ mod tests {
         };
         crate::view::browser::state::apply_tree_snapshot(&mut s.browser, snap);
         // Stamp a binding on "ingest" (arena index 1) so OpenParameterContext
-        // is enabled (required since Fix 1 tightened the enabled predicate).
+        // is enabled.
         s.browser.nodes[1].parameter_context_ref = Some(ParameterContextRef {
             id: "ctx-x".into(),
             name: "ctx-x".into(),
@@ -402,7 +436,7 @@ mod tests {
         );
     }
 
-    /// On a Processor row, only `p props` should appear — not a second `p param`.
+    /// On a Processor row, only `p props` should appear, not a second `p param`.
     #[test]
     fn browser_hint_bar_deduplicates_p_chord_on_processor_row() {
         use crate::client::{NodeKind, NodeStatusSummary, RawNode, RecursiveSnapshot};
@@ -460,5 +494,54 @@ mod tests {
             p_hints[0].enabled,
             "Processor row: the surviving `p` hint should be enabled"
         );
+    }
+
+    fn hint_keys(state: &crate::app::state::AppState) -> Vec<String> {
+        collect_hints(state)
+            .iter()
+            .map(|h| h.key.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn events_hints_follow_the_mode() {
+        use crate::view::events::state::WatchSession;
+        let mut s = fresh_state();
+        s.current_tab = ViewId::Events;
+        let keys = hint_keys(&s);
+        assert!(keys.contains(&"D".into()), "{keys:?}");
+        assert!(keys.contains(&"w".into()), "w enters watch mode: {keys:?}");
+
+        s.events.enter_watch_mode(WatchSession::new_for_component(
+            "c".into(),
+            &crate::test_support::tiny_config(),
+        ));
+        let keys = hint_keys(&s);
+        assert!(!keys.contains(&"D".into()), "{keys:?}");
+        assert!(keys.contains(&"p".into()), "{keys:?}");
+        for unbound in ["/", "n", "r", "c"] {
+            assert!(!keys.contains(&unbound.into()), "{unbound}: {keys:?}");
+        }
+    }
+
+    #[test]
+    fn text_input_hints_list_paste_and_cut() {
+        let mut s = fresh_state();
+        s.current_tab = ViewId::Events;
+        s.events
+            .enter_filter_edit(crate::view::events::state::FilterField::Source);
+        let keys = hint_keys(&s);
+        assert!(keys.contains(&"Ctrl+v".into()), "{keys:?}");
+        assert!(keys.contains(&"Ctrl+x".into()), "{keys:?}");
+    }
+
+    #[test]
+    fn bulletins_hints_leave_out_keys_that_do_nothing() {
+        let mut s = fresh_state();
+        s.current_tab = ViewId::Bulletins;
+        let keys = hint_keys(&s);
+        for unbound in ["r", "n", "N"] {
+            assert!(!keys.contains(&unbound.into()), "{unbound}: {keys:?}");
+        }
     }
 }

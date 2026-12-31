@@ -2,8 +2,8 @@
 //!
 //! The widget owns state, reducer helpers, and the modal overlay render.
 //! The corpus (`FlowIndex`) is shared with the Browser tab and populated
-//! by `apply_tree_snapshot`. This widget never touches the corpus directly
-//! — it receives a borrow at match time and writes results into its own
+//! by `apply_tree_snapshot`. This widget never touches the corpus directly.
+//! It receives a borrow at match time and writes results into its own
 //! `matches` field.
 
 use nucleo::{Config, Matcher, Utf32Str};
@@ -32,7 +32,7 @@ pub enum DriftFilter {
 /// Parsed leading-token filter from a fuzzy-find query string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryFilter {
-    /// No filter — all entries pass.
+    /// No filter: all entries pass.
     None,
     /// Restrict corpus to a single `NodeKind`.
     Kind(NodeKind),
@@ -43,7 +43,7 @@ pub enum QueryFilter {
 impl QueryFilter {
     /// Returns `true` when `entry` passes through this filter.
     pub fn matches(self, entry: &FlowIndexEntry) -> bool {
-        use nifi_rust_client::dynamic::types::VersionControlInformationDtoState as S;
+        use nifi_rust_client::types::VersionControlInformationDtoState as S;
         match self {
             Self::None => true,
             Self::Kind(k) => entry.kind == k,
@@ -51,16 +51,16 @@ impl QueryFilter {
                 if entry.kind != NodeKind::ProcessGroup {
                     return false;
                 }
-                let Some(state) = entry.version_state else {
+                let Some(state) = &entry.version_state else {
                     return false;
                 };
                 match f {
-                    DriftFilter::Any => state != S::UpToDate,
+                    DriftFilter::Any => *state != S::UpToDate,
                     DriftFilter::Stale => matches!(state, S::Stale | S::LocallyModifiedAndStale),
                     DriftFilter::Modified => {
                         matches!(state, S::LocallyModified | S::LocallyModifiedAndStale)
                     }
-                    DriftFilter::SyncErr => state == S::SyncFailure,
+                    DriftFilter::SyncErr => *state == S::SyncFailure,
                 }
             }
         }
@@ -69,7 +69,7 @@ impl QueryFilter {
 
 #[derive(Debug)]
 pub struct FuzzyFindState {
-    /// Raw user input — the only field external callers mutate.
+    /// Raw user input: the only field external callers mutate.
     pub query: String,
     /// Filter parsed from the leading token of `query`. Derived
     /// state, refreshed in `rebuild_matches`.
@@ -105,7 +105,7 @@ fn kind_priority(kind: NodeKind) -> u8 {
 }
 
 /// Fixed alias table mapping colon-prefixed tokens to `NodeKind`.
-/// Keep lowercase — `parse_prefix` compares case-insensitively.
+/// Keep lowercase, `parse_prefix` compares case-insensitively.
 const KIND_ALIASES: &[(&str, NodeKind)] = &[
     (":proc", NodeKind::Processor),
     (":pg", NodeKind::ProcessGroup),
@@ -117,7 +117,7 @@ const KIND_ALIASES: &[(&str, NodeKind)] = &[
 ];
 
 /// Fixed alias table mapping colon-prefixed tokens to `DriftFilter`.
-/// Keep lowercase — `parse_prefix` compares case-insensitively.
+/// Keep lowercase, `parse_prefix` compares case-insensitively.
 const DRIFT_ALIASES: &[(&str, DriftFilter)] = &[
     (":drift", DriftFilter::Any),
     (":stale", DriftFilter::Stale),
@@ -133,7 +133,7 @@ const DRIFT_ALIASES: &[(&str, DriftFilter)] = &[
 /// - Leading whitespace is tolerated and stripped.
 /// - Matching is case-insensitive.
 /// - An unknown `:token` (or any non-alias token) is treated as plain
-///   query text — no filter, no stripping.
+///   query text, no filter, no stripping.
 /// - `:proc` alone → kind set, empty needle.
 /// - `:drift` alone → drift filter set, empty needle.
 /// - Trailing whitespace in the returned needle is preserved (the user
@@ -171,7 +171,7 @@ pub(crate) fn parse_prefix(query: &str) -> (QueryFilter, String) {
 /// Pick the right "no matches" message for the empty-state body.
 ///
 /// When a filter is active but the user hasn't typed a fuzzy needle
-/// yet, the filter itself is the most likely source of confusion — a
+/// yet, the filter itself is the most likely source of confusion. A
 /// generic "no matches" leaves the user guessing whether they typed
 /// the wrong filter or the corpus genuinely has none. This helper
 /// returns a filter-aware string that names what was searched.
@@ -345,7 +345,7 @@ pub fn render(
         ])
         .split(inner);
 
-    // Chip row — read-only indicator of the parsed kind/drift filter.
+    // Chip row: read-only indicator of the parsed kind/drift filter.
     let mut chip_cells: Vec<FilterChip> = KIND_CHIPS
         .iter()
         .map(|(label, kind)| FilterChip {
@@ -676,7 +676,7 @@ mod tests {
     fn kind_priority_tiebreak_puts_processor_above_pg() {
         use crate::view::browser::state::StateBadge;
         // Two entries engineered to tie on fuzzy score: identical names so
-        // nucleo returns the same score. Kinds differ — Processor should
+        // nucleo returns the same score. Kinds differ, Processor should
         // land first.
         let index = FlowIndex {
             entries: vec![
@@ -852,7 +852,7 @@ mod tests {
     #[test]
     fn highlight_spans_for_name_handles_multibyte_characters() {
         // "café" has 4 characters but 5 bytes (é = 2 bytes). Highlight
-        // positions 2 and 3 cover 'f' and 'é' — the returned spans must
+        // positions 2 and 3 cover 'f' and 'é'. The returned spans must
         // slice on valid UTF-8 boundaries and must not panic.
         let name = "café";
         let highlights: Vec<u32> = vec![2, 3];
@@ -1141,7 +1141,7 @@ mod tests {
         let buffer = term.backend().buffer();
 
         // The "S" of "Stale" should be bold (active chip).
-        // Note: "S" also appears in "SyncErr" and "CS" — we look for bold "S"
+        // Note: "S" also appears in "SyncErr" and "CS". We look for bold "S"
         // followed by "t" to confirm it's "Stale".
         let content = buffer.content();
         let bold_stale = content.windows(2).any(|w| {
@@ -1235,7 +1235,7 @@ mod tests {
         let out = format!("{}", term.backend());
         assert!(
             out.contains(":proc"),
-            "expected title to mention :proc alias — got:\n{out}"
+            "expected title to mention :proc alias, got:\n{out}"
         );
     }
 
@@ -1265,14 +1265,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_prefix_kind_alias_returns_kind_filter() {
-        assert_eq!(
-            parse_prefix(":proc kafka"),
-            (QueryFilter::Kind(NodeKind::Processor), "kafka".to_string())
-        );
-    }
-
-    #[test]
     fn parse_prefix_no_alias_returns_none_filter() {
         assert_eq!(
             parse_prefix("kafka"),
@@ -1283,7 +1275,7 @@ mod tests {
     #[test]
     fn query_filter_drift_matches_only_pg_with_state() {
         use crate::view::browser::state::StateBadge;
-        use nifi_rust_client::dynamic::types::VersionControlInformationDtoState as S;
+        use nifi_rust_client::types::VersionControlInformationDtoState as S;
 
         fn entry(kind: NodeKind, version_state: Option<S>) -> FlowIndexEntry {
             FlowIndexEntry {
@@ -1350,7 +1342,7 @@ mod tests {
 
     #[test]
     fn empty_state_drift_filter_names_filter() {
-        // Bare `:drift` with no needle — message names what was filtered.
+        // Bare `:drift` with no needle, message names what was filtered.
         assert_eq!(
             empty_state_message(QueryFilter::Drift(DriftFilter::Any), ""),
             "no PGs with drift"

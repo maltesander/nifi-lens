@@ -2,7 +2,7 @@
 name = "nifilens-fixture-seeder"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 publish = false
 description = "Seeds the nifi-lens integration test fixture into a live NiFi cluster."
 license = "Apache-2.0"
@@ -13,9 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-humantime = "2"
 nifi-lens = { path = "../.." }
-nifi-rust-client = { version = "0.15", features = ["dynamic"] }
+nifi-rust-client = "0.19"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 semver = "1"
 serde_json = "1"
@@ -24,5 +23,5 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
-[dev-dependencies]
-tempfile = "3"
+[lints]
+workspace = true

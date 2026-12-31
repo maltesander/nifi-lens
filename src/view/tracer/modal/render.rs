@@ -1,20 +1,20 @@
-//! Private rendering helpers for the Tracer content viewer modal.
-//!
-//! Split from `modal/mod.rs` (formerly `modal.rs`) for navigability.
-//! Visibility is `pub(super)` for items called from `mod.rs`; helpers
-//! used only inside this module stay private. The only consumer is the
-//! sibling `mod.rs` `render` entry point and its public chip-text
-//! builders.
+//! Rendering helpers for the Tracer content viewer modal. The entry point
+//! is `render` in the parent module.
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Rect};
-use ratatui::style::Modifier;
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::bytes::{KIB, format_bytes};
+use crate::client::tracer::ContentRender;
 use crate::theme;
-use crate::view::tracer::state::{ContentModalState, ContentModalTab, Diffable, NotDiffableReason};
+use crate::view::tracer::state::{
+    ContentModalState, ContentModalTab, DiffLine, Diffable, LineKind, NotDiffableReason, SideBuffer,
+};
+use crate::widget::search::SearchState;
+use crate::widget::text::visible_spans;
 
 pub(super) fn render_header(frame: &mut Frame, area: Rect, modal: &ContentModalState) {
     let h = &modal.header;
@@ -73,217 +73,104 @@ pub(super) fn render_tab_strip(frame: &mut Frame, area: Rect, modal: &ContentMod
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-pub(super) fn render_body(frame: &mut Frame, area: Rect, modal: &ContentModalState) {
-    // Build the rendered lines once (gutter spans first, then body
-    // spans). For horizontal scroll we need the gutter anchored and
-    // only the body shifted sideways — so split each line's spans
-    // into two Lines, then render gutter and body as two paragraphs
-    // in two adjacent areas. The body uses `Paragraph::scroll((0, x))`
-    // which clips the left `x` display columns.
-    let lines: Vec<Line<'static>> = match modal.active_tab {
-        ContentModalTab::Input => text_body_lines(
-            &modal.input.decoded,
-            modal.scroll.vertical.offset,
-            area.height as usize,
-            modal.search.as_ref(),
-        ),
-        ContentModalTab::Output => text_body_lines(
-            &modal.output.decoded,
-            modal.scroll.vertical.offset,
-            area.height as usize,
-            modal.search.as_ref(),
-        ),
-        ContentModalTab::Diff => {
-            diff_body_lines(modal, area.height as usize, modal.search.as_ref())
-        }
-    };
-
-    let gutter_columns = match modal.active_tab {
-        ContentModalTab::Diff => 2,
-        _ => 1,
-    };
-    let gutter_width = total_gutter_width(&lines, gutter_columns);
-
-    let mut gutter_lines: Vec<Line<'static>> = Vec::with_capacity(lines.len());
-    let mut body_lines: Vec<Line<'static>> = Vec::with_capacity(lines.len());
-    for line in lines {
-        let mut spans = line.spans;
-        let take = gutter_columns.min(spans.len());
-        let body_spans: Vec<Span<'static>> = spans.drain(take..).collect();
-        gutter_lines.push(Line::from(spans));
-        body_lines.push(Line::from(body_spans));
-    }
-
-    let cols = crate::layout::split_two_cols(area, Constraint::Length(gutter_width as u16));
-
-    frame.render_widget(Paragraph::new(gutter_lines), cols[0]);
-    frame.render_widget(
-        Paragraph::new(body_lines).scroll((0, modal.scroll.horizontal_offset as u16)),
-        cols[1],
-    );
+/// One drawn row: a fixed gutter, and the part of the text that scrolls
+/// sideways, already cut to the visible columns.
+struct BodyRow {
+    gutter: Vec<Span<'static>>,
+    body: Vec<Span<'static>>,
 }
 
-/// Sum of display widths of the first `gutter_columns` spans across
-/// the rendered lines. Gutter spans are identical per row (all use
-/// the same width), so the first line whose gutter is fully present
-/// is authoritative.
-fn total_gutter_width(lines: &[Line<'static>], gutter_columns: usize) -> usize {
-    for line in lines {
-        if line.spans.len() >= gutter_columns {
-            return line
-                .spans
-                .iter()
-                .take(gutter_columns)
-                .map(|s| s.content.chars().count())
-                .sum();
-        }
-    }
-    0
-}
-
-/// One row in the visible window. `gutter` and `base_style` are
-/// resolved per-variant before the shared search-overlay loop runs, so
-/// Text / Hex / Tabular all flow through the same highlight code path.
-pub(super) struct RenderRow {
-    pub(super) abs_idx: usize,
-    pub(super) text: String,
-    pub(super) base_style: ratatui::style::Style,
-    pub(super) gutter: Span<'static>,
-}
-
-fn text_body_lines(
-    render: &crate::client::tracer::ContentRender,
-    scroll: usize,
+/// The visible part of the active tab.
+struct Window<'a> {
+    offset: usize,
     height: usize,
-    search: Option<&crate::widget::search::SearchState>,
-) -> Vec<Line<'static>> {
-    use crate::client::tracer::ContentRender;
+    skip_cols: usize,
+    width: usize,
+    search: Option<&'a SearchState>,
+}
 
-    // Build the visible window. Each row carries its gutter span and a
-    // base style — Tabular schema rows render muted, the separator
-    // bolded-muted, body rows use default style; Text / Hex use a
-    // numbered gutter and default style. The search-overlay loop below
-    // is variant-agnostic.
-    let rows: Vec<RenderRow> = match render {
-        ContentRender::Empty => {
-            return vec![Line::from(Span::styled("<empty>", theme::muted()))];
-        }
-        ContentRender::Text { text, .. } => {
-            let gutter_width = line_number_width(text.lines().count());
-            text.lines()
-                .enumerate()
-                .skip(scroll)
-                .take(height)
-                .map(|(abs_idx, l)| RenderRow {
-                    abs_idx,
-                    text: l.to_string(),
-                    base_style: ratatui::style::Style::default(),
-                    gutter: gutter_span(Some(abs_idx + 1), gutter_width),
-                })
-                .collect()
-        }
-        ContentRender::Hex { first_4k } => {
-            let gutter_width = line_number_width(first_4k.lines().count());
-            first_4k
-                .lines()
-                .enumerate()
-                .skip(scroll)
-                .take(height)
-                .map(|(abs_idx, l)| RenderRow {
-                    abs_idx,
-                    text: l.to_string(),
-                    base_style: ratatui::style::Style::default(),
-                    gutter: gutter_span(Some(abs_idx + 1), gutter_width),
-                })
-                .collect()
-        }
-        ContentRender::Tabular {
-            schema_summary,
-            body,
-            ..
-        } => {
-            // The full ordered line stream (schema → separator → body)
-            // matches the search corpus shape in `content_modal_search_body`,
-            // so `abs_idx` here is the same `line_idx` `compute_matches`
-            // produced. The gutter is a zero-width empty span so the
-            // render_body gutter-splitter routes the content span into
-            // the body column.
-            let empty_gutter = Span::raw("");
-            let separator_style = theme::muted().add_modifier(Modifier::BOLD);
-            schema_summary
-                .lines()
-                .map(|s| (s.to_string(), theme::muted()))
-                .chain(std::iter::once((
-                    "-- schema --".to_string(),
-                    separator_style,
-                )))
-                .chain(
-                    body.lines()
-                        .map(|b| (b.to_string(), ratatui::style::Style::default())),
-                )
-                .enumerate()
-                .skip(scroll)
-                .take(height)
-                .map(|(abs_idx, (text, base_style))| RenderRow {
-                    abs_idx,
-                    text,
-                    base_style,
-                    gutter: empty_gutter.clone(),
-                })
-                .collect()
-        }
-    };
-
-    let search_active = search
-        .map(|s| s.committed && !s.matches.is_empty())
-        .unwrap_or(false);
-
-    rows.into_iter()
-        .map(|row| {
-            let mut spans: Vec<Span<'static>> = vec![row.gutter];
-
-            if !search_active {
-                spans.push(Span::styled(row.text, row.base_style));
-                return Line::from(spans);
-            }
-            let s = search.expect("search_active implies search Some");
-            let line_matches: Vec<(usize, usize, bool)> = s
-                .matches
-                .iter()
-                .enumerate()
-                .filter(|(_, m)| m.line_idx == row.abs_idx)
-                .map(|(mi, m)| {
-                    let start = m.byte_start.min(row.text.len());
-                    let end = m.byte_end.min(row.text.len());
-                    (start, end, Some(mi) == s.current)
-                })
-                .collect();
-            if line_matches.is_empty() {
-                spans.push(Span::styled(row.text, row.base_style));
-                return Line::from(spans);
-            }
-            let mut cursor = 0usize;
-            for (start, end, is_current) in line_matches {
-                if cursor < start {
-                    spans.push(Span::styled(
-                        row.text[cursor..start].to_string(),
-                        row.base_style,
-                    ));
-                }
-                let style = if is_current {
-                    theme::highlight()
-                } else {
-                    theme::bold()
-                };
-                spans.push(Span::styled(row.text[start..end].to_string(), style));
-                cursor = end;
-            }
-            if cursor < row.text.len() {
-                spans.push(Span::styled(row.text[cursor..].to_string(), row.base_style));
-            }
-            Line::from(spans)
+impl Window<'_> {
+    /// Cut `text` to the columns next to a gutter of `gutter_width`, and
+    /// highlight the search matches of line `line_idx`.
+    fn text_spans(
+        &self,
+        text: &str,
+        line_idx: usize,
+        gutter_width: usize,
+        style_at: impl Fn(usize) -> Style,
+    ) -> Vec<Span<'static>> {
+        let width = self.width.saturating_sub(gutter_width);
+        visible_spans(text, self.skip_cols, width, |byte| {
+            let base = style_at(byte);
+            self.search
+                .and_then(|s| s.style_at(line_idx, byte))
+                .map_or(base, |hit| base.patch(hit))
         })
-        .collect()
+    }
+}
+
+pub(super) fn render_body(frame: &mut Frame, area: Rect, modal: &ContentModalState) {
+    let window = Window {
+        offset: modal.scroll.vertical.offset,
+        height: area.height as usize,
+        skip_cols: modal.scroll.horizontal_offset,
+        width: area.width as usize,
+        search: modal.search.as_ref().filter(|s| s.committed),
+    };
+    let rows = match modal.active_tab {
+        ContentModalTab::Input => side_rows(&modal.input, &window),
+        ContentModalTab::Output => side_rows(&modal.output, &window),
+        ContentModalTab::Diff => diff_rows(modal, &window),
+    };
+    let lines: Vec<Line<'static>> = match rows {
+        Ok(rows) => rows
+            .into_iter()
+            .map(|row| Line::from([row.gutter, row.body].concat()))
+            .collect(),
+        Err(message) => vec![Line::from(Span::styled(message, theme::muted()))],
+    };
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// Visible rows of the Input or Output tab, or a message when there is no
+/// text to show.
+fn side_rows(side: &SideBuffer, window: &Window<'_>) -> Result<Vec<BodyRow>, String> {
+    if matches!(side.decoded, ContentRender::Empty) {
+        let message = if side.in_flight_decode {
+            "decoding…"
+        } else if side.in_flight {
+            "loading content…"
+        } else {
+            "<empty>"
+        };
+        return Err(message.to_string());
+    }
+    let numbered = !matches!(side.decoded, ContentRender::Tabular { .. });
+    let digits = line_number_width(side.line_count());
+    let rows = (window.offset..)
+        .take(window.height)
+        .map_while(|idx| side.line(idx).map(|line| (idx, line)))
+        .map(|(idx, (kind, text))| {
+            let base = match kind {
+                LineKind::Schema => theme::muted(),
+                LineKind::Separator => theme::muted().add_modifier(Modifier::BOLD),
+                LineKind::Body => Style::default(),
+            };
+            let (gutter, gutter_cols) = if numbered {
+                (
+                    vec![gutter_span(Some(idx + 1), digits)],
+                    gutter_width(digits),
+                )
+            } else {
+                (Vec::new(), 0)
+            };
+            BodyRow {
+                gutter,
+                body: window.text_spans(text, idx, gutter_cols, |_| base),
+            }
+        })
+        .collect();
+    Ok(rows)
 }
 
 /// Width (in characters) of a right-aligned line-number column big
@@ -304,6 +191,11 @@ fn line_number_width(total_lines: usize) -> usize {
     digits.max(3)
 }
 
+/// Columns `gutter_span` takes: the number, `│`, and three spaces.
+fn gutter_width(digits: usize) -> usize {
+    digits + 4
+}
+
 /// Single-column line-number gutter: right-aligned number, separator
 /// `│`, and surrounding spaces. `None` produces a blank gutter of the
 /// same width for diff rows where one side doesn't apply. Always
@@ -316,216 +208,87 @@ fn gutter_span(n: Option<usize>, width: usize) -> Span<'static> {
     Span::styled(text, theme::muted())
 }
 
-fn diff_body_lines(
-    modal: &ContentModalState,
-    height: usize,
-    search: Option<&crate::widget::search::SearchState>,
-) -> Vec<Line<'static>> {
+/// Visible rows of the Diff tab, or a message when there is no diff.
+fn diff_rows(modal: &ContentModalState, window: &Window<'_>) -> Result<Vec<BodyRow>, String> {
     let Some(cache) = modal.diff_cache.as_ref() else {
-        // `Diffable::Ok` + no cache means an off-thread
-        // `compute_diff_cache` is in flight (or about to fire). The
-        // user sees the same "computing diff…" placeholder as during
-        // the initial chunk-load phase — both genuinely block the
-        // Diff tab from rendering.
-        let inflight = modal.diff_inflight_gen.is_some();
-        return vec![Line::from(Span::styled(
-            match &modal.diffable {
-                Diffable::Pending => "computing diff…".to_string(),
-                Diffable::Ok if inflight => "computing diff…".to_string(),
-                Diffable::Ok => "no diff cached".to_string(),
-                Diffable::NotAvailable(r) => format!("diff unavailable: {}", reason_chip(*r)),
-            },
-            theme::muted(),
-        ))];
+        let working = modal.diff_inflight_gen.is_some()
+            || modal.input.is_converting()
+            || modal.output.is_converting();
+        return Err(match &modal.diffable {
+            Diffable::Pending => "computing diff…".to_string(),
+            Diffable::Ok if working => "computing diff…".to_string(),
+            Diffable::Ok => "no diff cached".to_string(),
+            Diffable::NotAvailable(r) => format!("diff unavailable: {}", reason_chip(*r)),
+        });
     };
 
-    let mut rows: Vec<Line<'static>> = Vec::with_capacity(height);
-    let hunks = &cache.hunks;
-    let mut hunk_idx = 0usize;
-    let mut next_hunk_line = hunks
-        .first()
-        .map(|h| h.line_idx as usize)
-        .unwrap_or(usize::MAX);
+    // Line numbers only grow, so the last one on each side is the widest.
+    let last_in = cache.lines.iter().rev().find_map(|l| l.input_line);
+    let last_out = cache.lines.iter().rev().find_map(|l| l.output_line);
+    let in_digits = line_number_width(last_in.unwrap_or(0) as usize);
+    let out_digits = line_number_width(last_out.unwrap_or(0) as usize);
+    let gutter = |input: Option<u32>, output: Option<u32>| {
+        vec![
+            gutter_span(input.map(|n| n as usize), in_digits),
+            gutter_span(output.map(|n| n as usize), out_digits),
+        ]
+    };
+    let gutter_cols = gutter_width(in_digits) + gutter_width(out_digits);
 
-    // Size the two-column gutter to the widest line number appearing
-    // on either side. Walk the whole cache once so every rendered row
-    // lines up regardless of scroll position.
-    let max_input_line = cache
-        .lines
-        .iter()
-        .filter_map(|dl| dl.input_line)
-        .max()
-        .unwrap_or(0) as usize;
-    let max_output_line = cache
-        .lines
-        .iter()
-        .filter_map(|dl| dl.output_line)
-        .max()
-        .unwrap_or(0) as usize;
-    let in_width = line_number_width(max_input_line);
-    let out_width = line_number_width(max_output_line);
-
-    // Search corpus for the Diff tab is `cache.lines.join("\n")` (see
-    // `content_modal_search_body`), so committed match `line_idx`
-    // values map 1:1 to the iteration index into `cache.lines` below.
-    let search_active = search
-        .map(|s| s.committed && !s.matches.is_empty())
-        .unwrap_or(false);
-
-    for (idx, dl) in cache
-        .lines
-        .iter()
-        .enumerate()
-        .skip(modal.scroll.vertical.offset)
-        .take(height)
-    {
-        if idx == next_hunk_line {
-            let h = &hunks[hunk_idx];
-            // Hunk header rows get a blank two-column gutter so the
-            // `@@ … @@` text aligns with the body columns below.
-            let header_spans: Vec<Span<'static>> = vec![
-                gutter_span(None, in_width),
-                gutter_span(None, out_width),
-                Span::styled(
-                    format!("@@ input L{} · output L{} @@", h.input_line, h.output_line),
-                    theme::hunk_header(),
-                ),
-            ];
-            rows.push(Line::from(header_spans));
-            hunk_idx += 1;
-            next_hunk_line = hunks
-                .get(hunk_idx)
-                .map(|h| h.line_idx as usize)
-                .unwrap_or(usize::MAX);
-            continue;
+    let mut rows = Vec::with_capacity(window.height + 1);
+    let first_hunk = cache
+        .hunks
+        .partition_point(|h| (h.line_idx as usize) < window.offset);
+    let mut hunks = cache.hunks.iter().skip(first_hunk).peekable();
+    let visible = cache.lines.iter().enumerate().skip(window.offset);
+    for (idx, line) in visible.take(window.height) {
+        // A header sits above the first line of its hunk.
+        if let Some(h) = hunks.next_if(|h| h.line_idx as usize == idx) {
+            let header = format!("@@ input L{} · output L{} @@", h.input_line, h.output_line);
+            let width = window.width.saturating_sub(gutter_cols);
+            rows.push(BodyRow {
+                gutter: gutter(None, None),
+                body: visible_spans(&header, window.skip_cols, width, |_| theme::hunk_header()),
+            });
         }
-        let (prefix, line_color) = match dl.tag {
-            similar::ChangeTag::Insert => ("+ ", theme::diff_add()),
-            similar::ChangeTag::Delete => ("- ", theme::diff_del()),
-            similar::ChangeTag::Equal => ("  ", ratatui::style::Style::default()),
-        };
-
-        // Per-byte base styles for `dl.text`: if `inline_diff` segments
-        // are present, unchanged bytes render muted and changed bytes
-        // render in the row's `-`/`+` color; otherwise every byte gets
-        // the row color (old behavior, appropriate for unpaired
-        // Delete/Insert rows and Equal context).
-        let base_styles: Vec<ratatui::style::Style> = match &dl.inline_diff {
-            Some(segments) if !segments.is_empty() => {
-                let mut v = vec![line_color; dl.text.len()];
-                for seg in segments {
-                    let end = seg.range.end.min(v.len());
-                    let start = seg.range.start.min(end);
-                    let style = if seg.differs {
-                        line_color
-                    } else {
-                        theme::muted()
-                    };
-                    for byte_style in v.iter_mut().take(end).skip(start) {
-                        *byte_style = style;
-                    }
-                }
-                v
-            }
-            _ => vec![line_color; dl.text.len()],
-        };
-
-        // Collect committed search matches on this visible diff row.
-        let line_matches: Vec<(usize, usize, bool)> = if search_active {
-            let s = search.expect("search_active implies search Some");
-            s.matches
-                .iter()
-                .enumerate()
-                .filter(|(_, m)| m.line_idx == idx)
-                .map(|(mi, m)| {
-                    let start = m.byte_start.min(dl.text.len());
-                    let end = m.byte_end.min(dl.text.len());
-                    (start, end, Some(mi) == s.current)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        // Build the body spans (prefix + text), then prepend the two
-        // line-number gutters so each row has `[in] [out] <body>`.
-        let body_spans =
-            build_diff_line_spans(prefix, line_color, &dl.text, &base_styles, &line_matches);
-        let mut row_spans: Vec<Span<'static>> = Vec::with_capacity(body_spans.len() + 2);
-        row_spans.push(gutter_span(dl.input_line.map(|n| n as usize), in_width));
-        row_spans.push(gutter_span(dl.output_line.map(|n| n as usize), out_width));
-        row_spans.extend(body_spans);
-        rows.push(Line::from(row_spans));
+        rows.push(BodyRow {
+            gutter: gutter(line.input_line, line.output_line),
+            body: diff_line_spans(line, idx, gutter_cols, window),
+        });
     }
-    rows
+    rows.truncate(window.height);
+    Ok(rows)
 }
 
-/// Build the ratatui spans for one diff body row. Walks `text` byte
-/// by byte, emitting a new span whenever the effective style changes
-/// (i.e. at inline-diff segment boundaries or search-match boundaries).
-/// This centralizes the inline-diff + search-overlay interaction so
-/// neither feature has to special-case the other.
-fn build_diff_line_spans(
-    prefix: &'static str,
-    prefix_style: ratatui::style::Style,
-    text: &str,
-    base_styles: &[ratatui::style::Style],
-    matches: &[(usize, usize, bool)],
+/// The `+`/`-` sign and the text of one diff line. Parts that are equal on
+/// both sides are muted when the line has a character-level diff.
+fn diff_line_spans(
+    line: &DiffLine,
+    idx: usize,
+    gutter_cols: usize,
+    window: &Window<'_>,
 ) -> Vec<Span<'static>> {
-    // Fast path: single color across the whole text and no matches →
-    // one body span (two total including the prefix).
-    let uniform_base = base_styles.is_empty() || base_styles.iter().all(|s| *s == base_styles[0]);
-    if matches.is_empty() && uniform_base {
-        let body_style = base_styles.first().copied().unwrap_or(prefix_style);
-        return vec![
-            Span::styled(prefix, prefix_style),
-            Span::styled(text.to_string(), body_style),
-        ];
-    }
-
-    // Walk the text, emitting a new span at every byte boundary where
-    // the effective style changes. `effective_style(i)` composes the
-    // per-byte base style with any search-match overlay at byte `i`.
-    let effective_style = |i: usize| -> ratatui::style::Style {
-        let base = base_styles.get(i).copied().unwrap_or(prefix_style);
-        // Highest-priority overlay wins: current match > other match
-        // > base.
-        for (start, end, is_current) in matches {
-            if *start <= i && i < *end {
-                return if *is_current {
-                    base.patch(theme::highlight())
-                } else {
-                    base.patch(theme::bold())
-                };
-            }
-        }
-        base
+    let (sign, color) = match line.tag {
+        similar::ChangeTag::Insert => ("+ ", theme::diff_add()),
+        similar::ChangeTag::Delete => ("- ", theme::diff_del()),
+        similar::ChangeTag::Equal => ("  ", Style::default()),
     };
-
-    let mut spans: Vec<Span<'static>> = vec![Span::styled(prefix, prefix_style)];
-    if text.is_empty() {
-        return spans;
-    }
-
-    let mut run_start = 0usize;
-    let mut run_style = effective_style(0);
-    for i in 1..text.len() {
-        // Only consider char boundaries so UTF-8 chars never split
-        // mid-byte. For ASCII content (the common case) every index
-        // is a boundary.
-        if !text.is_char_boundary(i) {
-            continue;
+    let segments = line.inline_diff.as_deref().unwrap_or_default();
+    let style_at = |byte: usize| {
+        let i = segments.partition_point(|s| s.range.end <= byte);
+        match segments.get(i) {
+            Some(s) if !s.differs => theme::muted(),
+            _ => color,
         }
-        let style = effective_style(i);
-        if style != run_style {
-            spans.push(Span::styled(text[run_start..i].to_string(), run_style));
-            run_start = i;
-            run_style = style;
-        }
-    }
-    if run_start < text.len() {
-        spans.push(Span::styled(text[run_start..].to_string(), run_style));
-    }
+    };
+    // The sign scrolls sideways with the text.
+    let sign = sign.get(window.skip_cols..).unwrap_or_default();
+    let text_window = Window {
+        skip_cols: window.skip_cols.saturating_sub(2),
+        ..*window
+    };
+    let mut spans = vec![Span::styled(sign, color)];
+    spans.extend(text_window.text_spans(&line.text, idx, gutter_cols + sign.len(), style_at));
     spans
 }
 
@@ -535,7 +298,6 @@ pub(super) fn render_stream_status(
     modal: &ContentModalState,
     cfg: &crate::config::TracerCeilingConfig,
 ) {
-    use crate::client::tracer::ContentRender;
     let buf = match modal.active_tab {
         ContentModalTab::Input => Some(&modal.input),
         ContentModalTab::Output => Some(&modal.output),
@@ -549,8 +311,16 @@ pub(super) fn render_stream_status(
             b.last_error.clone().unwrap_or_default(),
         ),
         Some(b) if matches!(b.decoded, ContentRender::Tabular { .. }) => {
-            super::footer_chip_text(&b.decoded, cfg, b.loaded.len())
+            super::footer_chip_text(b, cfg)
         }
+        Some(b) if b.in_flight_decode => format!(
+            "loaded {} · decoding…",
+            crate::bytes::format_bytes(b.loaded.len() as u64)
+        ),
+        Some(b) if b.in_flight_pretty => format!(
+            "loaded {} · formatting JSON…",
+            crate::bytes::format_bytes(b.loaded.len() as u64)
+        ),
         Some(b) if b.ceiling_hit => super::ceiling_hit_chip(b, cfg),
         Some(b) if b.fully_loaded => format!(
             "loaded {} (complete)",
@@ -572,15 +342,6 @@ pub(super) fn render_stream_status(
     frame.render_widget(Paragraph::new(Line::from(Span::styled(text, style))), area);
 }
 
-pub(super) fn legacy_ceiling_hit_chip(
-    side: &crate::view::tracer::modal_state::SideBuffer,
-) -> String {
-    format!(
-        "loaded {} · ceiling reached — press 's' to save full content",
-        crate::bytes::format_bytes(side.loaded.len() as u64),
-    )
-}
-
 fn tab_span(label: &str, active: bool, enabled: bool) -> Span<'static> {
     let style = if !enabled {
         theme::muted()
@@ -597,7 +358,7 @@ fn reason_chip(r: NotDiffableReason) -> &'static str {
         NotDiffableReason::InputUnavailable => "input unavailable",
         NotDiffableReason::OutputUnavailable => "output unavailable",
         NotDiffableReason::MimeMismatch => "mime mismatch",
-        NotDiffableReason::SizeExceedsDiffCap => "size > 512 KiB",
+        NotDiffableReason::SizeExceedsDiffCap => "too large to diff",
         NotDiffableReason::NoDifferences => "no differences",
     }
 }

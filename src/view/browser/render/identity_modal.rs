@@ -109,7 +109,7 @@ pub fn render_identity_modal(frame: &mut Frame, area: Rect, state: &mut Identity
 /// Build the spans for one grant line: a 2-space indent followed by
 /// the resource path, with search-match highlight bands when the row
 /// has matches. `line_idx` in `MatchSpan` corresponds 1:1 to the
-/// grant index AND to byte offsets in the resource path — see
+/// grant index AND to byte offsets in the resource path. See
 /// `IdentityModalState::searchable_body`.
 fn grant_line_spans<'a>(
     resource: &'a str,

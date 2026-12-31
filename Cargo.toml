@@ -2,11 +2,10 @@
 name = "nifi-lens"
 version = "0.11.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "A keyboard-driven TUI lens into Apache NiFi 2.x. Browse flows, trace flowfiles, tail bulletins, and debug across clusters and versions."
 license = "Apache-2.0"
 repository = "https://github.com/maltesander/nifi-lens"
-homepage = "https://github.com/maltesander/nifi-lens"
 readme = "README.md"
 keywords = ["nifi", "tui", "observability", "ratatui", "terminal"]
 categories = ["command-line-utilities"]
@@ -17,25 +16,32 @@ members = [
     "integration-tests/seeder",
     "integration-tests/seeder/tools/gen-orders-payload",
 ]
-resolver = "2"
+resolver = "3"
+
+# The structs of nifi-rust-client are filled field by field.
+[workspace.lints.clippy]
+field_reassign_with_default = "allow"
+
+[lints]
+workspace = true
 
 [[bin]]
 name = "nifilens"
 path = "src/main.rs"
 
 [dependencies]
-apache-avro = "0.21"
+apache-avro = "0.23"
 arboard = "3"
-arrow = { version = "59", default-features = false, features = ["json"] }
+arrow = { version = "60", default-features = false, features = ["json"] }
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
 directories = "6"
 futures = "0.3"
-humantime-serde = "1.1"
-nifi-rust-client = { version = "0.15", features = ["dynamic"] }
+jiff = { version = "1", default-features = false, features = ["std"] }
+nifi-rust-client = "0.19"
 nucleo = "0.5"
-parquet = { version = "59", default-features = false, features = ["arrow", "snap", "brotli", "lz4", "zstd"] }
+parquet = { version = "60", default-features = false, features = ["arrow", "snap", "brotli", "lz4", "zstd"] }
 rand = "0.10"
 ratatui = "0.30"
 regex = "1"
@@ -59,10 +65,9 @@ uuid = { version = "1", features = ["v4"] }
 x509-parser = "0.18"
 
 [dev-dependencies]
-filetime = "0.2"
 insta = { version = "1", features = ["filters"] }
 rcgen = "0.14"
-serial_test = "3"
+serial_test = "4"
 tempfile = "3"
 tokio = { version = "1", features = ["full", "test-util"] }
 tracing-test = "0.2"

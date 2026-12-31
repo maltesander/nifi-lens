@@ -171,8 +171,8 @@ pub async fn fetch_chain(
             let client = client.clone();
             let id = id.clone();
             async move {
-                let guard = client.read().await;
-                let res = guard
+                let client = client.read().await.clone();
+                let res = client
                     .parametercontexts()
                     .get_parameter_context(&id, None)
                     .await;
@@ -265,7 +265,7 @@ mod parameter_context_bindings_batch_tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     /// Build a `NifiClient` pointed at the wiremock server. Mounts a
-    /// `/nifi-api/flow/about` stub (version 2.6.0) so `detect_version`
+    /// `/nifi-api/flow/about` stub (version 2.6.0) so `server_version`
     /// succeeds, mirroring the pattern used in `client::tracer`.
     async fn test_client(server: &MockServer) -> NifiClient {
         Mock::given(method("GET"))
@@ -280,9 +280,9 @@ mod parameter_context_bindings_batch_tests {
 
         let inner = nifi_rust_client::NifiClientBuilder::new(&server.uri())
             .expect("builder")
-            .build_dynamic()
-            .expect("dynamic client");
-        inner.detect_version().await.expect("detect_version");
+            .build()
+            .expect("client");
+        inner.server_version().await.expect("server_version");
         let version = semver::Version::parse("2.6.0").expect("parse");
         NifiClient::from_parts(inner, "test", version)
     }
@@ -382,9 +382,9 @@ mod chain_fetch_tests {
 
         let inner = nifi_rust_client::NifiClientBuilder::new(&server.uri())
             .expect("builder")
-            .build_dynamic()
-            .expect("dynamic client");
-        inner.detect_version().await.expect("detect_version");
+            .build()
+            .expect("client");
+        inner.server_version().await.expect("server_version");
         let version = semver::Version::parse("2.6.0").expect("parse");
         Arc::new(RwLock::new(NifiClient::from_parts(inner, "test", version)))
     }
@@ -474,7 +474,7 @@ mod chain_fetch_tests {
         assert_eq!(prod.inherited_ids, vec!["ctx-base"]);
         assert!(prod.fetch_error.is_none());
 
-        // retry_max is not sensitive — value is present.
+        // retry_max is not sensitive: value is present.
         let retry = prod
             .parameters
             .iter()
@@ -483,7 +483,7 @@ mod chain_fetch_tests {
         assert_eq!(retry.value.as_deref(), Some("5"));
         assert!(!retry.sensitive);
 
-        // db_password is sensitive — value must be None.
+        // db_password is sensitive: value must be None.
         let pwd = prod
             .parameters
             .iter()

@@ -1,9 +1,7 @@
 //! Top-level error type for nifi-lens.
 //!
-//! Sub-modules (config, client, intent) define their own snafu error types
-//! that roll up into this enum via `#[snafu(source)]` variants. The goal is
-//! to present one error type at the application edge while letting each
-//! module keep its own local context selectors.
+//! Every module uses this one enum. Errors from the API client are boxed as
+//! `source`, and `client::classify_or_fallback` picks the variant.
 
 use std::path::PathBuf;
 
@@ -18,7 +16,7 @@ pub enum NifiLensError {
 
     /// 404 from NiFi for `/flow/{type}/{id}/status/history`. The
     /// sparkline worker maps this onto `AppEvent::SparklineEndpointMissing`
-    /// instead of warn-logging — the endpoint is genuinely absent for
+    /// instead of warn-logging: the endpoint is genuinely absent for
     /// some component shapes, and the renderer shows the muted
     /// "no history yet" state.
     #[snafu(display("status_history endpoint missing for component {id:?} (NiFi 404): {source}"))]
@@ -69,13 +67,14 @@ pub enum NifiLensError {
     #[snafu(display("no config file at {}; run `nifilens config init` to create a template", path.display()))]
     ConfigMissing { path: PathBuf },
 
-    #[snafu(display("config file {} is world-readable; refusing to load (chmod 0600 and retry)", path.display()))]
+    #[snafu(display("config file {} is readable by other users; refusing to load (chmod 0600 and retry)", path.display()))]
     ConfigWorldReadable { path: PathBuf },
 
-    #[snafu(display("failed to parse config at {}: {source}", path.display()))]
+    #[snafu(display("failed to parse config at {}, line {line}: {reason}", path.display()))]
     ConfigParse {
         path: PathBuf,
-        source: toml::de::Error,
+        line: usize,
+        reason: String,
     },
 
     #[snafu(display("config is invalid: {detail}"))]
@@ -118,18 +117,7 @@ pub enum NifiLensError {
         source: std::io::Error,
     },
 
-    /// The detected NiFi version is not supported by the current
-    /// `nifi-rust-client` build, and `version_strategy = "strict"` refuses
-    /// to fall back.
-    #[snafu(display(
-        "context {context:?}: NiFi {detected} is not supported by nifi-rust-client\n\
-         \n\
-         hint: set `version_strategy = \"closest\"` (or `\"latest\"`) in the context\n\
-         config to fall back to the nearest supported version."
-    ))]
-    UnsupportedNifiVersion { context: String, detected: String },
-
-    /// TLS certificate verification failed — usually a self-signed cluster
+    /// TLS certificate verification failed, usually a self-signed cluster
     /// without a trust anchor configured.
     #[snafu(display(
         "context {context:?}: TLS certificate verification failed: {source}\n\
@@ -155,75 +143,54 @@ pub enum NifiLensError {
     ))]
     NifiUnauthorized { context: String },
 
-    /// `nifi-rust-client` 0.5.0's error type is not yet audited. We box
-    /// the source as a trait object so this variant compiles before that
-    /// audit, at the cost of losing snafu's automatic `From` conversion —
-    /// call sites must box the source explicitly.
+    /// A CA certificate or client identity could not be read as PEM.
+    #[snafu(display(
+        "context {context:?}: cannot use the configured certificate: {source}\n\
+         \n\
+         hint: `ca_cert_path` needs a PEM certificate, `client_identity_path` a PEM\n\
+         with the private key and the certificate chain"
+    ))]
+    CertificateUnusable {
+        context: String,
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+
     #[snafu(display("failed to build nifi-rust-client for context {context:?}: {source}"))]
     ClientBuildFailed {
         context: String,
         source: Box<dyn std::error::Error + Send + Sync>,
     },
 
-    /// See `ClientBuildFailed` for the boxed-source rationale; callers must
-    /// box explicitly.
     #[snafu(display("login failed for context {context:?}: {source}"))]
     LoginFailed {
         context: String,
         source: Box<dyn std::error::Error + Send + Sync>,
     },
 
-    /// `DynamicClient::detected_version()` returned `None` after a successful
-    /// `login()`. This is a library invariant violation in practice — the
-    /// `Option` exists because version detection is lazy — but nifi-lens
-    /// relies on the post-login guarantee that detection has already run.
-    #[snafu(display(
-        "context {context:?}: NiFi version was not detected after login; \
-         this indicates a nifi-rust-client invariant violation"
-    ))]
-    VersionDetectionMissing { context: String },
-
-    /// See `ClientBuildFailed` for the boxed-source rationale; callers must
-    /// box explicitly.
     #[snafu(display("failed to fetch /flow/about for context {context:?}: {source}"))]
     AboutFailed {
         context: String,
         source: Box<dyn std::error::Error + Send + Sync>,
     },
 
-    /// See `ClientBuildFailed` for the boxed-source rationale; callers must
-    /// box explicitly.
     #[snafu(display("failed to fetch controller status for context {context:?}: {source}"))]
     ControllerStatusFailed {
         context: String,
         source: Box<dyn std::error::Error + Send + Sync>,
     },
 
-    /// See `ClientBuildFailed` for the boxed-source rationale; callers must
-    /// box explicitly.
     #[snafu(display("failed to fetch process-group status for context {context:?}: {source}"))]
     ProcessGroupStatusFailed {
         context: String,
         source: Box<dyn std::error::Error + Send + Sync>,
     },
 
-    /// See `ClientBuildFailed` for the boxed-source rationale; callers must
-    /// box explicitly.
     #[snafu(display("failed to fetch bulletin board for context {context:?}: {source}"))]
     BulletinBoardFailed {
         context: String,
         source: Box<dyn std::error::Error + Send + Sync>,
     },
 
-    /// See `ClientBuildFailed` for the boxed-source rationale; callers must
-    /// box explicitly.
-    #[snafu(display("failed to fetch browser tree for context {context:?}: {source}"))]
-    BrowserTreeFailed {
-        context: String,
-        source: Box<dyn std::error::Error + Send + Sync>,
-    },
-
-    /// See `ClientBuildFailed` for the boxed-source rationale.
     #[snafu(display(
         "failed to fetch latest provenance events for component {component_id:?} \
          in context {context:?}: {source}"
@@ -234,7 +201,6 @@ pub enum NifiLensError {
         source: Box<dyn std::error::Error + Send + Sync>,
     },
 
-    /// See `ClientBuildFailed` for the boxed-source rationale.
     #[snafu(display(
         "failed to submit lineage query for flowfile {uuid:?} in context {context:?}: {source}"
     ))]
@@ -244,7 +210,6 @@ pub enum NifiLensError {
         source: Box<dyn std::error::Error + Send + Sync>,
     },
 
-    /// See `ClientBuildFailed` for the boxed-source rationale.
     #[snafu(display("failed to poll lineage query {query_id:?} in context {context:?}: {source}"))]
     LineageQueryPollFailed {
         context: String,
@@ -263,14 +228,12 @@ pub enum NifiLensError {
         source: Box<dyn std::error::Error + Send + Sync>,
     },
 
-    /// See `ClientBuildFailed` for the boxed-source rationale.
     #[snafu(display("failed to submit provenance query in context {context:?}: {source}"))]
     ProvenanceQuerySubmitFailed {
         context: String,
         source: Box<dyn std::error::Error + Send + Sync>,
     },
 
-    /// See `ClientBuildFailed` for the boxed-source rationale.
     #[snafu(display(
         "failed to poll provenance query {query_id:?} in context {context:?}: {source}"
     ))]
@@ -291,7 +254,6 @@ pub enum NifiLensError {
         source: Box<dyn std::error::Error + Send + Sync>,
     },
 
-    /// See `ClientBuildFailed` for the boxed-source rationale.
     #[snafu(display(
         "failed to fetch provenance event {event_id} in context {context:?}: {source}"
     ))]
@@ -301,7 +263,6 @@ pub enum NifiLensError {
         source: Box<dyn std::error::Error + Send + Sync>,
     },
 
-    /// See `ClientBuildFailed` for the boxed-source rationale.
     #[snafu(display(
         "failed to fetch {side} content for provenance event {event_id} \
          in context {context:?}: {source}"
@@ -319,7 +280,6 @@ pub enum NifiLensError {
         source: std::io::Error,
     },
 
-    /// See `ClientBuildFailed` for the boxed-source rationale.
     #[snafu(display("failed to fetch system diagnostics for context {context:?}: {source}"))]
     SystemDiagnosticsFailed {
         context: String,
@@ -328,7 +288,7 @@ pub enum NifiLensError {
 
     /// See `ClientBuildFailed` for the boxed-source rationale; callers
     /// must box explicitly. Standalone NiFi servers return HTTP 409 for
-    /// `/controller/cluster` — the fetcher recognizes that shape and
+    /// `/controller/cluster`. The fetcher recognizes that shape and
     /// does not produce a `ClusterNodesFailed`; only true errors end up
     /// here.
     #[snafu(display("failed to fetch cluster nodes for context {context:?}: {source}"))]
@@ -370,7 +330,7 @@ pub enum NifiLensError {
     /// See `ClientBuildFailed` for the boxed-source rationale; callers
     /// must box explicitly. Raised per-PG by the cluster store's
     /// connections-by-PG fetcher when `/process-groups/{id}/connections`
-    /// fails; per-PG errors are non-fatal — the snapshot's
+    /// fails; per-PG errors are non-fatal: the snapshot's
     /// `EndpointState::Failed` arm preserves any prior `last_ok`.
     #[snafu(display(
         "failed to fetch connections for PG {id:?} for context {context:?}: {source}"

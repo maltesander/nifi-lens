@@ -8,20 +8,20 @@
 
 use std::time::Duration;
 
-use nifi_rust_client::dynamic::{DynamicClient, types};
+use nifi_rust_client::{NifiClient, types};
 
 use crate::entities::{make_reporting_task, props};
 use crate::error::{Result, SeederError};
 use crate::state::poll_until;
 
-pub async fn seed(client: &DynamicClient) -> Result<()> {
+pub async fn seed(client: &NifiClient) -> Result<()> {
     create_running_controller_status(client).await?;
     create_stopped_disk_monitor(client).await?;
     create_invalid_memory_monitor(client).await?;
     Ok(())
 }
 
-async fn create_running_controller_status(client: &DynamicClient) -> Result<()> {
+async fn create_running_controller_status(client: &NifiClient) -> Result<()> {
     let name = "fixture-controller-status";
     tracing::info!(%name, "creating reporting task (target: RUNNING)");
     let body = make_reporting_task(
@@ -43,7 +43,7 @@ async fn create_running_controller_status(client: &DynamicClient) -> Result<()> 
     Ok(())
 }
 
-async fn create_stopped_disk_monitor(client: &DynamicClient) -> Result<()> {
+async fn create_stopped_disk_monitor(client: &NifiClient) -> Result<()> {
     let name = "fixture-disk-monitor";
     tracing::info!(%name, "creating reporting task (target: STOPPED/VALID)");
     let body = make_reporting_task(
@@ -63,17 +63,17 @@ async fn create_stopped_disk_monitor(client: &DynamicClient) -> Result<()> {
             source: Box::new(e),
         })?;
     let id = task_id(&created, name)?;
-    // Create only — don't start. Wait for validation to settle (VALID).
+    // Create only: don't start. Wait for validation to settle (VALID).
     wait_until_validated(client, &id, name).await?;
     tracing::info!(%id, %name, "reporting task STOPPED/VALID");
     Ok(())
 }
 
-async fn create_invalid_memory_monitor(client: &DynamicClient) -> Result<()> {
+async fn create_invalid_memory_monitor(client: &NifiClient) -> Result<()> {
     let name = "fixture-memory-monitor";
     tracing::info!(%name, "creating reporting task (target: INVALID)");
     // `Memory Pool` defaults to a valid JVM pool name, so leaving it
-    // unset still validates. Force an invalid pool name instead — the
+    // unset still validates. Force an invalid pool name instead: the
     // MonitorMemory validator checks against live MXBean pool names
     // and rejects unknown values.
     let body = make_reporting_task(
@@ -90,7 +90,7 @@ async fn create_invalid_memory_monitor(client: &DynamicClient) -> Result<()> {
             source: Box::new(e),
         })?;
     let id = task_id(&created, name)?;
-    // Not started — NiFi rejects starting an INVALID task.
+    // Not started. NiFi rejects starting an INVALID task.
     wait_until_invalid(client, &id, name).await?;
     tracing::info!(%id, %name, "reporting task INVALID");
     Ok(())
@@ -107,7 +107,7 @@ fn task_id(entity: &types::ReportingTaskEntity, name: &str) -> Result<String> {
         })
 }
 
-async fn wait_until_validated(client: &DynamicClient, id: &str, name: &str) -> Result<()> {
+async fn wait_until_validated(client: &NifiClient, id: &str, name: &str) -> Result<()> {
     let timeout = Duration::from_secs(15);
     let id = id.to_string();
     poll_until(name, "VALID", timeout, move || {
@@ -125,6 +125,7 @@ async fn wait_until_validated(client: &DynamicClient, id: &str, name: &str) -> R
                 .component
                 .as_ref()
                 .and_then(|c| c.validation_status.clone())
+                .map(String::from)
                 .unwrap_or_default();
             if status == "VALID" {
                 Ok(Some(()))
@@ -136,7 +137,7 @@ async fn wait_until_validated(client: &DynamicClient, id: &str, name: &str) -> R
     .await
 }
 
-async fn wait_until_invalid(client: &DynamicClient, id: &str, name: &str) -> Result<()> {
+async fn wait_until_invalid(client: &NifiClient, id: &str, name: &str) -> Result<()> {
     let timeout = Duration::from_secs(15);
     let id = id.to_string();
     poll_until(name, "INVALID", timeout, move || {
@@ -154,6 +155,7 @@ async fn wait_until_invalid(client: &DynamicClient, id: &str, name: &str) -> Res
                 .component
                 .as_ref()
                 .and_then(|c| c.validation_status.clone())
+                .map(String::from)
                 .unwrap_or_default();
             if status == "INVALID" {
                 Ok(Some(()))
@@ -165,8 +167,8 @@ async fn wait_until_invalid(client: &DynamicClient, id: &str, name: &str) -> Res
     .await
 }
 
-async fn start_task(client: &DynamicClient, id: &str, name: &str) -> Result<()> {
-    // Fetch the current revision — NiFi uses optimistic concurrency and
+async fn start_task(client: &NifiClient, id: &str, name: &str) -> Result<()> {
+    // Fetch the current revision. NiFi uses optimistic concurrency and
     // rejects stale revision numbers.
     let current = client
         .reportingtasks()
@@ -181,7 +183,7 @@ async fn start_task(client: &DynamicClient, id: &str, name: &str) -> Result<()> 
     })?;
 
     let mut run_status = types::ReportingTaskRunStatusEntity::default();
-    run_status.state = Some("RUNNING".to_string());
+    run_status.state = Some("RUNNING".into());
     run_status.revision = Some(revision);
     client
         .reportingtasks()
@@ -209,6 +211,7 @@ async fn start_task(client: &DynamicClient, id: &str, name: &str) -> Result<()> 
                 .component
                 .as_ref()
                 .and_then(|c| c.state.clone())
+                .map(String::from)
                 .unwrap_or_default();
             if state == "RUNNING" {
                 Ok(Some(()))

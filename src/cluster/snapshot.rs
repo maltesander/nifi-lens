@@ -9,11 +9,11 @@
 //! - The UI loop is the sole mutator: on receiving a `ClusterUpdate` it
 //!   calls `ClusterStore::apply_update`, which routes to the matching
 //!   `EndpointState::apply` on this snapshot.
-//! - Views never mutate the snapshot. They observe `AppEvent::ClusterChanged(endpoint)`
-//!   and re-derive their projections from `state.cluster.snapshot`.
+//! - Views never mutate the snapshot. The main loop calls their `redraw_*`
+//!   reducers, which derive their projections from `state.cluster.snapshot`.
 //!
 //! Because all mutation is on a single task, no locks or atomics guard
-//! these fields. Any new fetcher MUST funnel through `ClusterUpdate` —
+//! these fields. Any new fetcher MUST funnel through `ClusterUpdate`,
 //! no shortcut writes from worker tasks.
 //!
 //! # Stale-data invariant
@@ -22,7 +22,7 @@
 //! when the latest fetch failed (via `EndpointState::Failed::last_ok`),
 //! so views render with a staleness chip rather than blanking out.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::client::overview::{ClusterNodesSnapshot, SystemDiagSnapshot};
@@ -33,9 +33,9 @@ use crate::client::{
 };
 use crate::cluster::ClusterEndpoint;
 use crate::error::NifiLensError;
-use nifi_rust_client::dynamic::types::VersionControlInformationDtoState;
+use nifi_rust_client::types::VersionControlInformationDtoState;
 
-/// Metadata about a single fetch — timing, measured duration, and the
+/// Metadata about a single fetch: timing, measured duration, and the
 /// adaptive-cadence result that informs the next tick. `next_interval`
 /// is filled in by the adaptive-cadence helper.
 #[derive(Debug, Clone, Copy)]
@@ -47,7 +47,7 @@ pub struct FetchMeta {
 
 /// Per-endpoint state. `Loading` is the pre-first-fetch placeholder.
 /// `Ready` carries the latest successful value. `Failed` carries the
-/// error plus (if present) the last successful value and its meta — the
+/// error plus (if present) the last successful value and its meta: the
 /// renderer uses `last_ok` to continue drawing stale data with a chip.
 #[derive(Debug, Clone, Default)]
 pub enum EndpointState<T> {
@@ -104,11 +104,10 @@ impl<T: Clone> EndpointState<T> {
 }
 
 /// Rolling append-only ring of bulletins. Unlike the other cluster
-/// endpoints — which use `EndpointState<T>` — bulletins merge each
+/// endpoints (which use `EndpointState<T>`), bulletins merge each
 /// successful fetch into a capacity-bounded `VecDeque` so the Overview
 /// sparkline and the Bulletins tab can see history beyond the latest
-/// batch. The cursor (`last_id`) is owned here so the fetcher task
-/// resumes correctly across restarts / context switches.
+/// batch.
 #[derive(Debug, Default, Clone)]
 pub struct BulletinRing {
     /// Bulletins in monotonic arrival order (front = oldest).
@@ -116,10 +115,10 @@ pub struct BulletinRing {
     /// Upper bound on `buf.len()`. Sourced from
     /// `config.bulletins.ring_size` at store construction.
     pub capacity: usize,
-    /// Maximum bulletin id observed so far. `None` until the first
-    /// non-empty batch lands. The fetcher uses this as the `after_id`
-    /// cursor for its next call.
+    /// Highest id in the ring so far. `None` until the first non-empty batch.
     pub last_id: Option<i64>,
+    seen: HashSet<SeenBulletin>,
+    seen_order: VecDeque<SeenBulletin>,
     /// Metadata from the most recent fetch (success or failure).
     /// `None` until the first fetch completes.
     pub meta: Option<FetchMeta>,
@@ -134,25 +133,61 @@ impl BulletinRing {
             buf: VecDeque::new(),
             capacity,
             last_id: None,
+            seen: HashSet::new(),
+            seen_order: VecDeque::new(),
             meta: None,
             last_error: None,
         }
     }
 
-    /// Merge one fetch batch into the ring. Advances `last_id` to the
-    /// maximum id seen, appends new bulletins, and trims from the front
-    /// when over `capacity`.
+    /// Merge the current bulletin board into the ring: append what is new, oldest
+    /// first, and trim from the front when over `capacity`.
+    ///
+    /// Ids from NiFi are per node and start again after a restart. A bulletin
+    /// whose id is not above `last_id` gets the next free one, so ids in the ring
+    /// always increase and readers can use them as a cursor.
     pub fn merge(&mut self, batch: Vec<BulletinSnapshot>) {
+        let mut new: Vec<BulletinSnapshot> = Vec::new();
         for b in batch {
-            if Some(b.id) > self.last_id {
-                self.last_id = Some(b.id);
+            let key = SeenBulletin {
+                id: b.id,
+                timestamp: b.timestamp_human.clone(),
+                source_id: b.source_id.clone(),
+                message: b.message.clone(),
+            };
+            if self.seen.insert(key.clone()) {
+                self.seen_order.push_back(key);
+                new.push(b);
             }
+        }
+        new.sort_by(|a, b| (&a.timestamp_iso, a.id).cmp(&(&b.timestamp_iso, b.id)));
+        for mut b in new {
+            b.id = self.last_id.map_or(b.id, |last| b.id.max(last + 1));
+            self.last_id = Some(b.id);
             self.buf.push_back(b);
-            while self.buf.len() > self.capacity {
-                self.buf.pop_front();
+        }
+        while self.buf.len() > self.capacity {
+            self.buf.pop_front();
+        }
+        // The board can hold bulletins that the ring already dropped.
+        while self.seen_order.len() > self.capacity.max(MIN_SEEN_BULLETINS) {
+            if let Some(old) = self.seen_order.pop_front() {
+                self.seen.remove(&old);
             }
         }
     }
+}
+
+/// How many bulletins to remember at least. Twice what one poll returns.
+const MIN_SEEN_BULLETINS: usize = 2000;
+
+/// Identifies a bulletin as the server sent it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SeenBulletin {
+    id: i64,
+    timestamp: String,
+    source_id: String,
+    message: String,
 }
 
 /// Per-PG identity for a versioned process group, sourced from
@@ -199,12 +234,12 @@ pub struct ParameterContextBindingsMap {
 }
 
 /// The cluster snapshot. Holds the raw client-level snapshot types
-/// (already normalized by `NifiClient`) — views project from these.
+/// (already normalized by `NifiClient`): views project from these.
 ///
 /// **Mutation is main-task only.** See the module-level doc for the
 /// threading model. Cloning the snapshot is fine (it's `Clone`), but
 /// callers should prefer borrowing through `state.cluster.snapshot`
-/// where possible — the snapshot can grow large on big clusters.
+/// where possible. The snapshot can grow large on big clusters.
 #[derive(Debug, Default, Clone)]
 pub struct ClusterSnapshot {
     pub about: EndpointState<AboutSnapshot>,
@@ -232,9 +267,9 @@ impl ClusterSnapshot {
         }
     }
 
-    /// Returns `(ready, total)` where `total = 11` (the number of
-    /// cluster fetchers owned by `ClusterStore`) and `ready` counts
-    /// those whose first fetch has completed — success or failure both
+    /// Returns `(ready, total)` where `total` is the number of
+    /// cluster fetchers owned by `ClusterStore` and `ready` counts
+    /// those whose first fetch has completed: success or failure both
     /// count, since both produce a signal the user can act on. Used by
     /// the status-bar init chip to surface boot progress on slow
     /// clusters.
@@ -277,7 +312,7 @@ impl ClusterSnapshot {
     /// Used by the F12 debug dump to surface the adaptive-cadence state.
     ///
     /// For the fan-out `ConnectionsByPg` endpoint this returns the
-    /// maximum `next_interval` across all per-PG entries — useful as a
+    /// maximum `next_interval` across all per-PG entries: useful as a
     /// worst-case indicator at a glance.
     pub fn next_interval_for(&self, endpoint: ClusterEndpoint) -> Option<Duration> {
         fn meta_of<T>(state: &EndpointState<T>) -> Option<&FetchMeta> {
@@ -489,7 +524,7 @@ mod tests {
     #[test]
     fn version_control_map_apply_ok_becomes_ready() {
         use crate::cluster::snapshot::{VersionControlMap, VersionControlSummary};
-        use nifi_rust_client::dynamic::types::VersionControlInformationDtoState;
+        use nifi_rust_client::types::VersionControlInformationDtoState;
         let mut state: EndpointState<VersionControlMap> = EndpointState::Loading;
         let mut map = VersionControlMap::default();
         map.by_pg_id.insert(

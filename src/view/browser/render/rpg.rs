@@ -42,8 +42,9 @@ use crate::layout;
 use crate::theme;
 use crate::view::browser::state::{BrowserState, DetailFocus, DetailSection, DetailSections};
 use crate::widget::panel::Panel;
+use crate::widget::text::{offset_u16, truncate_to_width};
 
-/// Distinguishes the two ports panels — drives both the panel title and
+/// Distinguishes the two ports panels, drives both the panel title and
 /// the empty-state placeholder, replacing the prior title-string sniff.
 #[derive(Debug, Clone, Copy)]
 enum PortKind {
@@ -173,11 +174,14 @@ fn render_identity(
         };
 
         let mut lines: Vec<Line<'static>> = vec![
-            Line::from(vec![label("name"), Span::raw(truncate(&d.name, value_w))]),
+            Line::from(vec![
+                label("name"),
+                Span::raw(truncate_to_width(&d.name, value_w)),
+            ]),
             Line::from(vec![label("parent group"), Span::raw(parent_label)]),
             Line::from(vec![
                 label("target uri"),
-                Span::raw(truncate(&d.target_uri, value_w)),
+                Span::raw(truncate_to_width(&d.target_uri, value_w)),
             ]),
             Line::from(vec![
                 label("target secure"),
@@ -199,7 +203,7 @@ fn render_identity(
         if !d.comments.is_empty() {
             lines.push(Line::from(vec![
                 label("comments"),
-                Span::raw(truncate(&d.comments, value_w)),
+                Span::raw(truncate_to_width(&d.comments, value_w)),
             ]));
         }
         lines
@@ -208,7 +212,7 @@ fn render_identity(
 
 /// Renders the bullet list of validation errors in a dedicated bordered
 /// panel below Identity. Caller must ensure `d.validation_errors` is
-/// non-empty — the panel is laid out only in that case.
+/// non-empty. The panel is laid out only in that case.
 fn render_validation_errors_panel(
     frame: &mut Frame,
     area: Rect,
@@ -243,7 +247,10 @@ fn render_validation_errors_panel(
         .take(layout::VALIDATION_ERROR_ROWS_MAX)
         .map(|e| Line::from(Span::styled(e.as_str(), theme::error())))
         .collect();
-    frame.render_widget(Paragraph::new(lines).scroll((0, x_offset as u16)), inner);
+    frame.render_widget(
+        Paragraph::new(lines).scroll((0, offset_u16(x_offset))),
+        inner,
+    );
 }
 
 fn render_ports_panel(
@@ -334,18 +341,6 @@ fn port_run_status_style(run_status: &str) -> Style {
     match PortStatus::from_wire(run_status) {
         PortStatus::Unknown => Style::default(),
         s => s.style(),
-    }
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if max == 0 {
-        return String::new();
-    }
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let head: String = s.chars().take(max.saturating_sub(1)).collect();
-        format!("{head}…")
     }
 }
 

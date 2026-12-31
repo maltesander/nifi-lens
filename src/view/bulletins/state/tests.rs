@@ -19,7 +19,7 @@ fn b(id: i64, level: &str) -> BulletinSnapshot {
     }
 }
 
-/// Test-only helper that mimics the pre-Task-7 `apply_payload` on
+/// Appends a batch the way `redraw_bulletins` does, but on
 /// a bare `BulletinsState`. Production code goes through
 /// `redraw_bulletins(&mut AppState)`; these reducer-shape tests
 /// don't need the full `AppState` stack.
@@ -135,7 +135,7 @@ fn redraw_bulletins_advances_new_since_pause_when_paused() {
     crate::view::bulletins::state::redraw_bulletins(&mut state);
     let badge_after_first = state.bulletins.new_since_pause;
 
-    // Second mirror: 2 more bulletins — the badge advances by the
+    // Second mirror: 2 more bulletins. The badge advances by the
     // newly matching rows only.
     state
         .cluster
@@ -207,7 +207,7 @@ fn redraw_bulletins_paused_preserves_selected_group_across_eviction() {
     state.bulletins.selected = 1;
     let prior_key = state.bulletins.selected_group_key().expect("group at 1");
 
-    // Add a 4th bulletin — capacity is 3 so the oldest (id 1) is
+    // Add a 4th bulletin: capacity is 3 so the oldest (id 1) is
     // evicted. Without preservation, every grouped position shifts up
     // by one and `selected = 1` would land on what used to be group 2
     // (instead of staying on the user's chosen group, now at position 0).
@@ -601,7 +601,7 @@ fn upward_navigation_pauses_auto_scroll() {
 
 #[test]
 fn move_selection_down_on_empty_filtered_list_is_noop() {
-    // Paused, `+N new` showing, empty filtered view — pressing down
+    // Paused, `+N new` showing, empty filtered view, pressing down
     // must not silently resume auto-scroll or clear the badge.
     let mut s = seed(100, vec![b_full(1, "INFO", "PROCESSOR", "A", "m")]);
     s.auto_scroll = false;
@@ -631,7 +631,7 @@ fn grouped_view_no_consecutive_duplicates() {
         ],
     );
     s.group_mode = GroupMode::Source;
-    // Each bulletin has a distinct source_id via `src-{id}` — no grouping.
+    // Each bulletin has a distinct source_id via `src-{id}`, no grouping.
     let out = s.grouped_view();
     assert_eq!(out.len(), 3);
     assert!(out.iter().all(|g| g.count == 1));
@@ -692,7 +692,7 @@ fn grouped_view_collapses_same_source_run() {
 
 #[test]
 fn grouped_view_interleaved_folds_non_consecutive() {
-    // A, B, A pattern — non-consecutive dedup folds into 2 groups:
+    // A, B, A pattern, non-consecutive dedup folds into 2 groups:
     // src-a (ring_idx 0 and 2) and src-b (ring_idx 1).
     let mut s = BulletinsState::with_capacity(100);
     let mk = |id: i64, src: &str| BulletinSnapshot {
@@ -739,7 +739,7 @@ fn grouped_view_respects_filters() {
     s.group_mode = GroupMode::Source;
     // All three share source_id; grouping folds them to one.
     assert_eq!(s.grouped_view().len(), 1);
-    // Toggle INFO off — still one group because filtered list is
+    // Toggle INFO off: still one group because filtered list is
     // ring[0] and ring[2], both same source_id.
     s.toggle_info();
     let out = s.grouped_view();
@@ -816,7 +816,7 @@ fn cycle_group_mode_off_preserves_selection_to_latest_bulletin() {
     s.cycle_group_mode();
 
     // Off mode: 6 visible rows. Selection should land on the latest
-    // bulletin of the previously-selected group — ring_idx 5, flat
+    // bulletin of the previously-selected group, ring_idx 5, flat
     // position 5.
     assert_eq!(s.group_mode, GroupMode::Off);
     assert_eq!(s.selected, 5);
@@ -838,7 +838,7 @@ fn cycle_group_mode_from_first_row_stays_on_first_row() {
 #[test]
 fn cycle_group_mode_with_no_visible_rows_is_safe() {
     let mut s = BulletinsState::with_capacity(100);
-    // Empty ring — nothing to preserve.
+    // Empty ring: nothing to preserve.
     s.cycle_group_mode();
     assert_eq!(s.group_mode, GroupMode::Source);
     assert_eq!(s.selected, 0);
@@ -860,12 +860,6 @@ fn strip_component_prefix_returns_original_when_prefix_absent() {
         strip_component_prefix(msg),
         "plain message with no brackets"
     );
-}
-
-#[test]
-fn strip_component_prefix_handles_name_with_spaces() {
-    let msg = "Route On Attribute[id=aaaaaaaa-1111-2222-3333-444444444444] routed to failure";
-    assert_eq!(strip_component_prefix(msg), "routed to failure");
 }
 
 #[test]
@@ -1217,7 +1211,7 @@ fn mute_selected_source_is_a_toggle_on_repress() {
     s.mute_selected_source();
     assert_eq!(s.grouped_view().len(), 1);
     // Navigate back onto src-1 is impossible while muted. Unmute by
-    // API — the handler-side toggle path is covered separately.
+    // API. The handler-side toggle path is covered separately.
     s.mutes.remove("src-1");
     assert_eq!(s.grouped_view().len(), 2);
 }
@@ -1241,7 +1235,7 @@ fn severity_counts_returns_raw_ring_totals_ignoring_other_filters() {
             b_full(4, "INFO", "PROCESSOR", "C", "c"),
         ],
     );
-    // Apply a text filter — should NOT affect severity counts.
+    // Apply a text filter: should NOT affect severity counts.
     s.filters.text = "zzz".into();
     let counts = s.severity_counts();
     assert_eq!(counts.error, 2);
@@ -1284,125 +1278,7 @@ fn group_details_returns_first_and_last_seen_for_dedup_group() {
     assert_eq!(d.last_seen_iso, "2026-04-11T10:05:00Z");
     assert_eq!(d.source_id, "src-1");
     assert_eq!(d.group_id, "g");
-    assert_eq!(d.stripped_message, "same stem");
     assert_eq!(d.raw_message, "P[id=a] same stem");
-}
-
-#[test]
-fn recent_for_source_id_returns_newest_first_up_to_limit() {
-    let mut s = BulletinsState::with_capacity(100);
-    let rows = vec![
-        BulletinSnapshot {
-            id: 1,
-            level: "INFO".into(),
-            message: "a".into(),
-            source_id: "p1".into(),
-            source_name: "P".into(),
-            source_type: "PROCESSOR".into(),
-            group_id: "g".into(),
-            timestamp_iso: "2026-04-11T10:00:00Z".into(),
-            timestamp_human: String::new(),
-        },
-        BulletinSnapshot {
-            id: 2,
-            level: "ERROR".into(),
-            message: "b".into(),
-            source_id: "p2".into(),
-            source_name: "Q".into(),
-            source_type: "PROCESSOR".into(),
-            group_id: "g".into(),
-            timestamp_iso: "2026-04-11T10:01:00Z".into(),
-            timestamp_human: String::new(),
-        },
-        BulletinSnapshot {
-            id: 3,
-            level: "WARN".into(),
-            message: "c".into(),
-            source_id: "p1".into(),
-            source_name: "P".into(),
-            source_type: "PROCESSOR".into(),
-            group_id: "g".into(),
-            timestamp_iso: "2026-04-11T10:02:00Z".into(),
-            timestamp_human: String::new(),
-        },
-        BulletinSnapshot {
-            id: 4,
-            level: "WARN".into(),
-            message: "d".into(),
-            source_id: "p1".into(),
-            source_name: "P".into(),
-            source_type: "PROCESSOR".into(),
-            group_id: "g".into(),
-            timestamp_iso: "2026-04-11T10:03:00Z".into(),
-            timestamp_human: String::new(),
-        },
-    ];
-    apply_payload_test(&mut s, rows);
-    let hits = recent_for_source_id(&s.ring, "p1", 2);
-    assert_eq!(hits.len(), 2);
-    assert_eq!(hits[0].id, 4, "newest first");
-    assert_eq!(hits[1].id, 3);
-}
-
-#[test]
-fn recent_for_source_id_limit_zero_returns_empty() {
-    let mut s = BulletinsState::with_capacity(100);
-    apply_payload_test(&mut s, vec![b(1, "INFO")]);
-    let hits = recent_for_source_id(&s.ring, "src-1", 0);
-    assert!(hits.is_empty());
-}
-
-#[test]
-fn recent_for_source_id_no_match_returns_empty() {
-    let mut s = BulletinsState::with_capacity(100);
-    apply_payload_test(&mut s, vec![b(1, "INFO"), b(2, "INFO")]);
-    let hits = recent_for_source_id(&s.ring, "nonexistent", 10);
-    assert!(hits.is_empty());
-}
-
-#[test]
-fn recent_for_group_id_filters_by_group_id() {
-    let mut s = BulletinsState::with_capacity(100);
-    let rows = vec![
-        BulletinSnapshot {
-            id: 1,
-            level: "INFO".into(),
-            message: "a".into(),
-            source_id: "p1".into(),
-            source_name: "P".into(),
-            source_type: "PROCESSOR".into(),
-            group_id: "noisy".into(),
-            timestamp_iso: "2026-04-11T10:00:00Z".into(),
-            timestamp_human: String::new(),
-        },
-        BulletinSnapshot {
-            id: 2,
-            level: "ERROR".into(),
-            message: "b".into(),
-            source_id: "p2".into(),
-            source_name: "Q".into(),
-            source_type: "PROCESSOR".into(),
-            group_id: "healthy".into(),
-            timestamp_iso: "2026-04-11T10:01:00Z".into(),
-            timestamp_human: String::new(),
-        },
-        BulletinSnapshot {
-            id: 3,
-            level: "WARN".into(),
-            message: "c".into(),
-            source_id: "p3".into(),
-            source_name: "R".into(),
-            source_type: "PROCESSOR".into(),
-            group_id: "noisy".into(),
-            timestamp_iso: "2026-04-11T10:02:00Z".into(),
-            timestamp_human: String::new(),
-        },
-    ];
-    apply_payload_test(&mut s, rows);
-    let hits = recent_for_group_id(&s.ring, "noisy", 10);
-    assert_eq!(hits.len(), 2);
-    assert_eq!(hits[0].id, 3, "newest first");
-    assert_eq!(hits[1].id, 1);
 }
 
 #[test]
@@ -1412,19 +1288,7 @@ fn detail_modal_state_default_is_empty() {
 }
 
 #[test]
-fn group_key_equality_ignores_case_of_source_id_is_exact() {
-    // Sanity: GroupKey uses exact string equality for source_id + message_stem.
-    let a = GroupKey {
-        source_id: "abc".into(),
-        message_stem: "boom".into(),
-        mode: GroupMode::SourceAndMessage,
-    };
-    let b = a.clone();
-    assert_eq!(a, b);
-}
-
-#[test]
-fn open_detail_modal_captures_group_key_and_details() {
+fn open_detail_modal_captures_details() {
     let mut state = BulletinsState::with_capacity(10);
     // Seed a single bulletin.
     state.ring.push_back(BulletinSnapshot {
@@ -1443,7 +1307,6 @@ fn open_detail_modal_captures_group_key_and_details() {
 
     assert!(state.open_detail_modal());
     let modal = state.detail_modal.as_ref().expect("modal open");
-    assert_eq!(modal.group_key.source_id, "src-1");
     assert_eq!(modal.details.raw_message, "PutDb[id=abc] boom");
     assert_eq!(modal.scroll.offset, 0);
     assert!(modal.search.is_none());
@@ -1792,4 +1655,88 @@ fn modal_search_cycle_wraps_both_directions() {
             .current,
         Some(2)
     ); // wrap
+}
+
+fn seed_cluster_bulletins(state: &mut crate::app::state::AppState, rows: Vec<BulletinSnapshot>) {
+    state.cluster.snapshot.bulletins.merge(rows);
+    state.cluster.snapshot.bulletins.meta = Some(crate::cluster::snapshot::FetchMeta {
+        fetched_at: std::time::Instant::now(),
+        fetch_duration: crate::test_support::default_fetch_duration(),
+        next_interval: Duration::from_secs(5),
+    });
+    redraw_bulletins(state);
+}
+
+#[test]
+fn paused_selection_is_clamped_when_the_group_list_shrinks() {
+    let mut state = crate::test_support::fresh_state();
+    state.cluster.snapshot.bulletins.capacity = 60;
+    state.bulletins.auto_scroll = false;
+    seed_cluster_bulletins(&mut state, (1..=60).map(|i| b(i, "INFO")).collect());
+    state.bulletins.selected = 40;
+
+    // One noisy source evicts everything else, leaving a single group.
+    let noisy = (61..=120)
+        .map(|i| BulletinSnapshot {
+            source_id: "noisy".into(),
+            message: "same".into(),
+            ..b(i, "INFO")
+        })
+        .collect();
+    seed_cluster_bulletins(&mut state, noisy);
+    assert_eq!(state.bulletins.grouped_view().len(), 1);
+    assert_eq!(state.bulletins.selected, 0);
+}
+
+#[test]
+fn list_render_survives_a_selection_past_the_end() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    let mut s = seed(100, (1..=5).map(|i| b(i, "INFO")).collect());
+    s.auto_scroll = false;
+    s.selected = 40;
+    let browser = crate::view::browser::state::BrowserState::new();
+    let cfg = crate::timestamp::TimestampConfig::default();
+    let mut term = Terminal::new(TestBackend::new(120, 24)).unwrap();
+    term.draw(|f| crate::view::bulletins::render(f, f.area(), &mut s, &browser, &cfg))
+        .unwrap();
+}
+
+#[test]
+fn paused_ungrouped_selection_stays_on_the_same_bulletin() {
+    let mut state = crate::test_support::fresh_state();
+    state.bulletins.auto_scroll = false;
+    state.bulletins.group_mode = GroupMode::Off;
+    let row = |id: i64| BulletinSnapshot {
+        source_id: "one-source".into(),
+        ..b(id, "INFO")
+    };
+    seed_cluster_bulletins(&mut state, vec![row(1), row(2), row(3)]);
+    state.bulletins.selected = 2;
+    let before = state.bulletins.selected_ring_index().unwrap();
+    let id = state.bulletins.ring[before].id;
+    seed_cluster_bulletins(&mut state, vec![row(4)]);
+    let idx = state.bulletins.selected_ring_index().unwrap();
+    assert_eq!(state.bulletins.ring[idx].id, id);
+}
+
+#[test]
+fn reconcile_selection_uses_group_membership_not_id_range() {
+    // Source A spans rows 0..=2 and source B sits in between.
+    let row = |id: i64, src: &str| BulletinSnapshot {
+        source_id: src.into(),
+        message: "m".into(),
+        ..b(id, "INFO")
+    };
+    let mut s = seed(100, vec![row(1, "A"), row(2, "B"), row(3, "A")]);
+    s.auto_scroll = false;
+    s.reconcile_selection(Some(1));
+    let idx = s.selected_ring_index().unwrap();
+    assert_eq!(s.ring[idx].source_id, "B");
+}
+
+#[test]
+fn strip_component_prefix_keeps_text_before_a_mid_message_reference() {
+    let msg = "Failed to route X[id=aaaa] to Y";
+    assert_eq!(strip_component_prefix(msg), msg);
 }

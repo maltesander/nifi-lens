@@ -19,12 +19,7 @@ use crate::client::{
 pub struct LineageRunningState {
     /// The flowfile UUID being traced.
     pub uuid: String,
-    /// Opaque query ID returned by the NiFi server.
-    pub query_id: String,
-    /// Cluster node ID returned by the server in cluster mode. Must be
-    /// passed to poll and delete calls.
-    pub cluster_node_id: Option<String>,
-    /// Last reported completion percentage (0–100).
+    /// Last reported completion percentage (0 to 100).
     pub percent: u8,
     /// Wall-clock time when the query was submitted.
     pub started_at: SystemTime,
@@ -38,7 +33,7 @@ pub struct LineageRunningState {
 ///
 /// Mirrors the Browser tab's focus cycle: the timeline is the default
 /// "list" pane, and `l` / `Right` steps through sub-panels on the
-/// detail side — first the attribute table, then the content pane
+/// detail side, first the attribute table, then the content pane
 /// once it has been loaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LineageFocus {
@@ -164,7 +159,7 @@ pub struct LineageView {
     /// Populated as the user navigates the timeline (auto-load on scroll).
     /// Used to render attribute-change and content indicators in each
     /// timeline row without requiring a separate fetch per visible row.
-    pub loaded_details: std::collections::HashMap<i64, ProvenanceEventDetail>,
+    pub loaded_details: std::collections::HashMap<(i64, Option<String>), ProvenanceEventDetail>,
     /// Whether to show all attributes or only changed ones.
     pub diff_mode: AttributeDiffMode,
     /// When the lineage snapshot was last fetched.

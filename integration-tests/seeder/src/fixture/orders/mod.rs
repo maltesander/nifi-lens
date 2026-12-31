@@ -21,7 +21,7 @@
 //!   transform/out-failed      -> deadletter/in-failed        (parent)
 //!
 //! Mutation of the orders parameter context for `--break-after` is
-//! wired by `fixture::seed` (Task 13); see `orders::break_::apply_break`.
+//! wired by `fixture::seed`; see `orders::break_::apply_break`.
 
 pub mod break_; // `break` is a Rust keyword; use `break_`
 pub mod deadletter;
@@ -32,7 +32,7 @@ pub mod sink_eu;
 pub mod sink_us;
 pub mod transform;
 
-use nifi_rust_client::dynamic::DynamicClient;
+use nifi_rust_client::NifiClient;
 
 use crate::entities::{make_processor, props};
 use crate::error::Result;
@@ -49,7 +49,7 @@ use crate::fixture::services::ServiceIds;
 const ORDERS_PAYLOAD: &str = include_str!("../../../assets/orders_payload.csv");
 
 pub async fn seed(
-    client: &DynamicClient,
+    client: &NifiClient,
     parent_pg_id: &str,
     contexts: &OrdersContextIds,
     service_ids: &ServiceIds,
@@ -165,7 +165,7 @@ pub struct IngestIds {
 }
 
 async fn build_ingest(
-    client: &DynamicClient,
+    client: &NifiClient,
     orders_pg_id: &str,
     contexts: &OrdersContextIds,
     version: &semver::Version,
@@ -206,7 +206,7 @@ async fn build_ingest(
     )
     .await?;
 
-    // raw-orders output port intentionally NOT started here — it would
+    // raw-orders output port intentionally NOT started here: it would
     // fail validation ("no outgoing connections") since the parent-level
     // ingest -> transform connection doesn't exist yet. orders::seed
     // wires the cross-PG connections and starts every border port at

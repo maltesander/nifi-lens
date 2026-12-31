@@ -1,5 +1,5 @@
 //! Sparkline helpers for the Browser detail identity-panel inline
-//! strip. Pure rendering — no state, no allocation beyond the
+//! strip. Pure rendering, no state, no allocation beyond the
 //! returned `Line`.
 //!
 //! The values list is right-aligned (newest = rightmost) and

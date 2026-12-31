@@ -8,14 +8,15 @@
 
 use std::sync::Arc;
 
-use nifi_rust_client::dynamic::types::ActionEntity;
+use nifi_rust_client::types::ActionEntity;
 use tokio::sync::Notify;
 
 use crate::widget::scroll::CursoredScrollState;
 use crate::widget::search::SearchState;
+use crate::widget::text::one_line;
 
 /// Auto-load the next page when the viewport bottom is within this many
-/// rows of the loaded tail. Mentioned in AGENTS.md "Action history modal".
+/// rows of the loaded tail.
 pub const AUTOLOAD_LOOKAHEAD_ROWS: usize = 10;
 
 #[derive(Debug, Clone)]
@@ -40,10 +41,9 @@ pub struct ActionHistoryModalState {
     /// Index into `actions` of the row whose details are inline-
     /// expanded. `None` when no row is expanded.
     pub expanded_index: Option<usize>,
-    /// Cursor + viewport offset. The cursor is the row index the
-    /// renderer highlights (used by ToggleExpand/Copy); navigation
-    /// methods on `CursoredScrollState` keep cursor and offset in
-    /// sync via `scroll_to_visible`.
+    /// Selected action and viewport offset. The offset counts drawn rows,
+    /// including the extra row of an expanded action, so the renderer
+    /// brings the cursor into view.
     pub cursor: CursoredScrollState,
     /// Optional search overlay; same lifecycle as the bulletins
     /// detail modal (`None` = inactive, `Some` with `input_active` =
@@ -93,6 +93,19 @@ impl ActionHistoryModalState {
             self.total = total;
         }
         self.loading = false;
+        let body = self.searchable_body();
+        if let Some(search) = self.search.as_mut() {
+            let matches = crate::widget::search::compute_matches(&body, &search.query);
+            search.refresh_matches(matches);
+        }
+    }
+
+    /// Move the cursor to the action of the current search match.
+    pub fn follow_match(&mut self) {
+        let hit = self.search.as_ref().filter(|s| s.committed);
+        if let Some(m) = hit.and_then(SearchState::current_match) {
+            self.cursor.selected = m.line_idx;
+        }
     }
 
     /// Reset to a fresh-load state for `r` refresh. Caller is
@@ -148,7 +161,9 @@ impl ActionHistoryModalState {
             let op = inner.and_then(|ad| ad.operation.as_deref()).unwrap_or("");
             let stype = inner.and_then(|ad| ad.source_type.as_deref()).unwrap_or("");
             let sname = inner.and_then(|ad| ad.source_name.as_deref()).unwrap_or("");
-            out.push_str(&format!("{timestamp} {user} {op} {stype} {sname}\n"));
+            let line = format!("{timestamp} {user} {op} {stype} {sname}");
+            out.push_str(&one_line(&line));
+            out.push('\n');
         }
         out
     }
@@ -172,7 +187,7 @@ impl ActionHistoryModalState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nifi_rust_client::dynamic::types::ActionEntity;
+    use nifi_rust_client::types::ActionEntity;
 
     fn entity(id: i32) -> ActionEntity {
         let mut e = ActionEntity::default();
@@ -263,7 +278,7 @@ mod tests {
         let mut a1 = ActionEntity::default();
         a1.id = Some(1);
         a1.timestamp = Some("2026-04-27T10:00:00Z".into());
-        let mut inner = nifi_rust_client::dynamic::types::ActionDto::default();
+        let mut inner = nifi_rust_client::types::ActionDto::default();
         inner.user_identity = Some("alice".into());
         inner.operation = Some("Configure".into());
         a1.action = Some(inner);
@@ -278,7 +293,7 @@ mod tests {
     #[test]
     fn move_selection_clamps_to_bounds() {
         let mut s = ActionHistoryModalState::pending("p".into(), "X".into());
-        // No actions — both moves are no-ops.
+        // No actions: both moves are no-ops.
         s.move_selection_down();
         assert_eq!(s.cursor.selected, 0);
         s.move_selection_up();

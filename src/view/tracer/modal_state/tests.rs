@@ -3,6 +3,7 @@ use super::*;
 fn stub_modal(event_id: i64, active: ContentModalTab) -> ContentModalState {
     ContentModalState {
         event_id,
+        cluster_node_id: None,
         header: ContentModalHeader {
             event_type: "DROP".into(),
             event_timestamp_iso: "".into(),
@@ -43,14 +44,14 @@ fn apply_modal_chunk_extends_loaded_and_reclassifies() {
         ..TracerState::default()
     };
 
-    apply_modal_chunk(
+    apply_modal_chunk_with_ceiling(
         &mut state,
         42,
         ContentSide::Input,
         0,
         b"hello".to_vec(),
         false,
-        5,
+        &default_ceiling(),
     );
 
     let buf = &state.content_modal.as_ref().unwrap().input;
@@ -71,14 +72,14 @@ fn apply_modal_chunk_for_different_event_is_dropped() {
         ..TracerState::default()
     };
 
-    apply_modal_chunk(
+    apply_modal_chunk_with_ceiling(
         &mut state,
         999,
         ContentSide::Input,
         0,
         b"x".to_vec(),
         false,
-        1,
+        &default_ceiling(),
     );
 
     let buf = &state.content_modal.as_ref().unwrap().input;
@@ -113,7 +114,6 @@ fn apply_modal_chunk_hits_ceiling() {
         0,
         vec![0u8; 20],
         false,
-        20,
         &cfg,
     );
 
@@ -140,7 +140,7 @@ fn apply_modal_chunk_multi_chunk_progressive_ceiling_hit() {
         diff: Some(512 * 1024),
     };
 
-    // Chunk 1: 5 bytes — well below the 10-byte ceiling.
+    // Chunk 1: 5 bytes: well below the 10-byte ceiling.
     apply_modal_chunk_with_ceiling(
         &mut state,
         1,
@@ -148,7 +148,6 @@ fn apply_modal_chunk_multi_chunk_progressive_ceiling_hit() {
         0,
         vec![b'a'; 5],
         false,
-        5,
         &cfg,
     );
     {
@@ -158,7 +157,7 @@ fn apply_modal_chunk_multi_chunk_progressive_ceiling_hit() {
         assert!(!buf.fully_loaded, "not yet fully loaded");
     }
 
-    // Chunk 2: 8 bytes appended at offset 5 — total would be 13, ceiling is 10.
+    // Chunk 2: 8 bytes appended at offset 5, total would be 13, ceiling is 10.
     // Reducer truncates to 10 and flips ceiling_hit + fully_loaded.
     apply_modal_chunk_with_ceiling(
         &mut state,
@@ -167,7 +166,6 @@ fn apply_modal_chunk_multi_chunk_progressive_ceiling_hit() {
         5,
         vec![b'b'; 8],
         false,
-        8,
         &cfg,
     );
     {
@@ -215,7 +213,6 @@ fn apply_modal_chunk_after_ceiling_hit_is_dropped_via_offset_mismatch() {
         0,
         vec![b'x'; 20],
         false,
-        20,
         &cfg,
     );
     assert_eq!(state.content_modal.as_ref().unwrap().input.loaded.len(), 10);
@@ -229,7 +226,6 @@ fn apply_modal_chunk_after_ceiling_hit_is_dropped_via_offset_mismatch() {
         20,
         vec![b'y'; 5],
         false,
-        5,
         &cfg,
     );
     let buf = &state.content_modal.as_ref().unwrap().input;
@@ -270,7 +266,6 @@ fn apply_modal_chunk_unbounded_ceiling_keeps_streaming() {
         0,
         vec![0u8; 20],
         false,
-        20,
         &cfg,
     );
 
@@ -304,11 +299,12 @@ fn apply_modal_chunk_failed_sets_last_error() {
     assert!(!buf.fully_loaded);
 }
 
-fn stub_event_detail() -> crate::client::tracer::ProvenanceEventDetail {
+pub(crate) fn stub_event_detail() -> crate::client::tracer::ProvenanceEventDetail {
     use crate::client::tracer::{AttributeTriple, ProvenanceEventDetail, ProvenanceEventSummary};
     ProvenanceEventDetail {
         summary: ProvenanceEventSummary {
             event_id: 42,
+            cluster_node_id: None,
             event_time_iso: "2026-04-22T13:42:18.231Z".to_string(),
             event_type: "DROP".to_string(),
             component_id: "c-1".to_string(),
@@ -508,8 +504,7 @@ fn text_buffer(t: &str) -> SideBuffer {
         in_flight: false,
         last_error: None,
         effective_ceiling: None,
-        in_flight_decode: false,
-        in_flight_pretty: false,
+        ..SideBuffer::default()
     }
 }
 
@@ -627,8 +622,7 @@ fn diffable_no_mime_both_empty_fully_loaded_is_no_differences() {
         in_flight: false,
         last_error: None,
         effective_ceiling: None,
-        in_flight_decode: false,
-        in_flight_pretty: false,
+        ..SideBuffer::default()
     };
     assert_eq!(
         resolve_diffable(&header, &empty, &empty, &default_ceiling()),
@@ -1052,6 +1046,7 @@ fn content_modal_scroll_to_match_scrolls_to_visible_line() {
             byte_end: 1,
         }],
         current: Some(0),
+        ..Default::default()
     });
     let mut state = TracerState {
         content_modal: Some(modal),
@@ -1060,7 +1055,7 @@ fn content_modal_scroll_to_match_scrolls_to_visible_line() {
 
     let cfg = crate::config::TracerCeilingConfig::default();
     let fired = content_modal_scroll_to_match(&mut state, &cfg);
-    // fully_loaded — no fetch fires; scroll offset updated.
+    // fully_loaded: no fetch fires; scroll offset updated.
     assert!(fired.is_empty(), "no fetch for fully loaded content");
     assert_eq!(
         state.content_modal.as_ref().unwrap().scroll.vertical.offset,
@@ -1076,7 +1071,7 @@ fn take_pending_diff_compute_returns_some_when_ok_and_no_cache() {
     let mut modal = stub_modal(1, ContentModalTab::Input);
     modal.input = text_buffer("line a\nline b\nline c\n");
     modal.output = text_buffer("line a\nline B\nline c\n");
-    // Active tab is Input — fresh compute must still fire (this is
+    // Active tab is Input: fresh compute must still fire (this is
     // the bug the off-thread cache plumbing inherits and preserves).
     let pending = take_pending_diff_compute(&mut modal, &default_ceiling());
     let (generation, input, output) =
@@ -1098,7 +1093,7 @@ fn take_pending_diff_compute_skips_when_already_inflight_for_current_gen() {
     let first = take_pending_diff_compute(&mut modal, &default_ceiling());
     assert!(first.is_some());
     let inflight_after_first = modal.diff_inflight_gen;
-    // Second call returns None — no respawn for the same generation.
+    // Second call returns None: no respawn for the same generation.
     let second = take_pending_diff_compute(&mut modal, &default_ceiling());
     assert!(second.is_none(), "must not respawn for the same generation");
     assert_eq!(
@@ -1220,6 +1215,7 @@ fn pretty_print_arrival_bumps_generation_and_invalidates_cache() {
         effective_ceiling: None,
         in_flight_decode: false,
         in_flight_pretty: true,
+        ..SideBuffer::default()
     };
     modal.output = SideBuffer {
         loaded: compact_out.clone(),
@@ -1232,8 +1228,7 @@ fn pretty_print_arrival_bumps_generation_and_invalidates_cache() {
         in_flight: false,
         last_error: None,
         effective_ceiling: None,
-        in_flight_decode: false,
-        in_flight_pretty: false,
+        ..SideBuffer::default()
     };
     // Seed an existing compact diff cache + pretend a compute is in
     // flight for the current generation.
@@ -1259,7 +1254,7 @@ fn pretty_print_arrival_bumps_generation_and_invalidates_cache() {
         "pretty arrival bumps generation"
     );
     // The next take_pending must respawn even though inflight is
-    // Some(stale_gen) — the new generation differs.
+    // Some(stale_gen). The new generation differs.
     let modal_mut = state.content_modal.as_mut().unwrap();
     let pending = take_pending_diff_compute(modal_mut, &default_ceiling());
     assert!(
@@ -1270,7 +1265,7 @@ fn pretty_print_arrival_bumps_generation_and_invalidates_cache() {
 
 #[test]
 fn compute_diff_cache_interleaves_replace_pairs() {
-    // Three CSV-shaped lines, all changed in place — the classic
+    // Three CSV-shaped lines, all changed in place. The classic
     // "every line is a delete" case that the interleave fix targets.
     let input = "a,1,OK\nb,2,WARN\nc,3,OK\n";
     let output = "a,1,ok\nb,2,warn\nc,3,ok\n";
@@ -1300,7 +1295,7 @@ fn compute_diff_cache_interleaves_replace_pairs() {
 
 #[test]
 fn compute_diff_cache_replace_with_unequal_lengths_appends_remainder() {
-    // Two old lines replaced by three new lines — first two pair,
+    // Two old lines replaced by three new lines, first two pair,
     // the third trails as a pure insert.
     let input = "alpha\nbeta\n";
     let output = "ALPHA\nBETA\nGAMMA\n";
@@ -1325,7 +1320,7 @@ fn compute_inline_segments_marks_only_differing_bytes() {
     // CSV-shaped: only the `OK`/`ok` substring differs.
     let old = "SENSOR-0000,15.0,OK,zone-0";
     let new = "SENSOR-0000,15.0,ok,zone-0";
-    let (old_segs, new_segs) = compute_inline_segments(old, new);
+    let (old_segs, new_segs) = compute_inline_segments(old, new, far_deadline());
     let old_segs = old_segs.expect("segments computed");
     let new_segs = new_segs.expect("segments computed");
 
@@ -1353,14 +1348,14 @@ fn compute_inline_segments_marks_only_differing_bytes() {
 
 #[test]
 fn compute_inline_segments_returns_none_for_identical_inputs() {
-    let (old_segs, new_segs) = compute_inline_segments("same", "same");
+    let (old_segs, new_segs) = compute_inline_segments("same", "same", far_deadline());
     assert!(old_segs.is_none());
     assert!(new_segs.is_none());
 }
 
 #[test]
 fn compute_diff_cache_populates_inline_diff_on_replace_pairs() {
-    // Two CSV-shaped rows, every one changed — classic Replace op.
+    // Two CSV-shaped rows, every one changed, classic Replace op.
     let input = "a,1,OK\nb,2,WARN\n";
     let output = "a,1,ok\nb,2,warn\n";
     let render = compute_diff_cache(input, output, &default_ceiling());
@@ -1408,8 +1403,7 @@ fn take_pending_diff_compute_uses_pretty_printed_text_for_json() {
         in_flight: false,
         last_error: None,
         effective_ceiling: None,
-        in_flight_decode: false,
-        in_flight_pretty: false,
+        ..SideBuffer::default()
     };
     modal.output = SideBuffer {
         loaded: output_compact,
@@ -1419,8 +1413,7 @@ fn take_pending_diff_compute_uses_pretty_printed_text_for_json() {
         in_flight: false,
         last_error: None,
         effective_ceiling: None,
-        in_flight_decode: false,
-        in_flight_pretty: false,
+        ..SideBuffer::default()
     };
 
     let (_gen, input, output) = take_pending_diff_compute(&mut modal, &default_ceiling())
@@ -1495,7 +1488,7 @@ fn horizontal_scroll_by_advances_and_clamps_at_zero() {
             .horizontal_offset,
         2
     );
-    // Saturates at 0 on the left — scrolling further left is a no-op.
+    // Saturates at 0 on the left, scrolling further left is a no-op.
     content_modal_scroll_horizontal_by(&mut state, -10);
     assert_eq!(
         state
@@ -1595,7 +1588,7 @@ fn apply_is_idempotent_after_first_resolution() {
     apply_first_chunk_and_resolve_ceiling(&mut buf, b"hello world", &cfg);
     let resolved_first = buf.effective_ceiling;
     // Second call (e.g. with parquet magic) must NOT overwrite the first
-    // resolution — once decided, the ceiling is sticky.
+    // resolution, once decided, the ceiling is sticky.
     apply_first_chunk_and_resolve_ceiling(&mut buf, b"PAR1\0\0\0\0", &cfg);
     assert_eq!(buf.effective_ceiling, resolved_first);
 }
@@ -1637,26 +1630,6 @@ fn provisional_ceiling_is_unbounded_when_either_is() {
 }
 
 #[test]
-fn should_fire_next_chunk_uses_resolved_ceiling_when_decided() {
-    use crate::config::TracerCeilingConfig;
-    let cfg = TracerCeilingConfig::default();
-    let mut side = SideBuffer {
-        loaded: vec![0u8; 100],
-        ..SideBuffer::default()
-    };
-    // Not yet resolved → falls back to provisional (max(text, tabular)) = 64 MiB.
-    assert!(should_fire_next_chunk(&side, &cfg));
-
-    // Mark as resolved with a tiny cap.
-    side.effective_ceiling = Some(Some(50));
-    assert!(!should_fire_next_chunk(&side, &cfg)); // 100 >= 50, no room
-
-    // Resolved as unbounded.
-    side.effective_ceiling = Some(None);
-    assert!(should_fire_next_chunk(&side, &cfg));
-}
-
-#[test]
 fn diffable_size_exceeds_diff_cap_uses_config_value() {
     use crate::client::tracer::ContentRender;
     use crate::config::TracerCeilingConfig;
@@ -1690,7 +1663,7 @@ fn diffable_size_exceeds_diff_cap_uses_config_value() {
     let cfg = TracerCeilingConfig {
         text: Some(4 * 1024 * 1024),
         tabular: Some(64 * 1024 * 1024),
-        diff: Some(1_000_000), // 1 MB — both sides exceed this
+        diff: Some(1_000_000), // 1 MB, both sides exceed this
     };
     let result = resolve_diffable(&header, &input, &output, &cfg);
     assert!(matches!(
@@ -1932,7 +1905,8 @@ fn modal_diff_tabular_parquet_yields_changed_lines() {
 #[test]
 fn tabular_scroll_decoded_line_count_includes_schema_and_separator() {
     use crate::client::tracer::{ContentRender, TabularFormat};
-    let render = ContentRender::Tabular {
+    let mut side = SideBuffer::default();
+    side.decoded = ContentRender::Tabular {
         format: TabularFormat::Parquet,
         schema_summary: "id : Int64\nname : Utf8".into(), // 2 lines
         body: "{\"id\":0}\n{\"id\":1}\n{\"id\":2}".into(), // 3 lines
@@ -1940,7 +1914,7 @@ fn tabular_scroll_decoded_line_count_includes_schema_and_separator() {
         truncated: false,
     };
     // 2 schema + 1 separator + 3 body = 6
-    assert_eq!(decoded_line_count(&render), 6);
+    assert_eq!(side.line_count(), 6);
 }
 
 #[test]
@@ -1954,7 +1928,10 @@ fn tabular_search_body_includes_schema_separator_and_body() {
         decoded_bytes: 16,
         truncated: false,
     };
-    let body = content_modal_search_body(&modal);
+    let body: Vec<&str> = (0..modal.input.line_count())
+        .filter_map(|i| modal.input.line(i).map(|(_, text)| text))
+        .collect();
+    let body = body.join("\n");
     assert!(
         body.contains("active : Boolean"),
         "schema column name must be searchable"
@@ -1991,7 +1968,7 @@ fn tabular_scroll_does_not_panic() {
         ..TracerState::default()
     };
 
-    // Scroll forward — must not panic and must advance offset.
+    // Scroll forward: must not panic and must advance offset.
     let cfg = crate::config::TracerCeilingConfig::default();
     let fired = content_modal_scroll_by(&mut state, 5, &cfg);
     assert!(fired.is_empty(), "fully_loaded: no fetch request expected");
@@ -2038,7 +2015,6 @@ fn tabular_chunk_fully_loaded_yields_pending_decode() {
         0,
         parquet_magic.clone(),
         false,
-        parquet_magic.len(),
         &cfg,
     );
 
@@ -2094,7 +2070,6 @@ fn tabular_in_flight_guard_prevents_double_spawn() {
         0,
         parquet_magic,
         false,
-        10,
         &cfg,
     );
 
@@ -2139,32 +2114,115 @@ fn stale_decode_result_is_dropped() {
     assert!(matches!(buf.decoded, ContentRender::Empty));
 }
 
-// ── Finding 2: spec-mandated ceiling tests ───────────────────────────────
-
-#[test]
-fn ceiling_selection_prefers_tabular_on_parquet_magic() {
-    use crate::config::TracerCeilingConfig;
-    let cfg = TracerCeilingConfig {
-        text: Some(4 * 1024 * 1024),
-        tabular: Some(64 * 1024 * 1024),
-        diff: Some(16 * 1024 * 1024),
-    };
-    let mut buf = SideBuffer::default();
-    let mut chunk = b"PAR1".to_vec();
-    chunk.extend_from_slice(&[0u8; 100]);
-    apply_first_chunk_and_resolve_ceiling(&mut buf, &chunk, &cfg);
-    assert_eq!(buf.effective_ceiling, Some(Some(64 * 1024 * 1024)));
+fn committed_search(query: &str, body: &str) -> crate::widget::search::SearchState {
+    crate::widget::search::SearchState {
+        query: query.into(),
+        committed: true,
+        matches: crate::widget::search::compute_matches(body, query),
+        current: Some(0),
+        ..Default::default()
+    }
 }
 
 #[test]
-fn ceiling_selection_prefers_text_when_no_tabular_magic() {
-    use crate::config::TracerCeilingConfig;
-    let cfg = TracerCeilingConfig {
-        text: Some(4 * 1024 * 1024),
-        tabular: Some(64 * 1024 * 1024),
-        diff: Some(16 * 1024 * 1024),
+fn pretty_print_arrival_recomputes_the_committed_search() {
+    use crate::client::ContentSide;
+    let raw = "{\"a\":\"\u{00e9}\u{00e9}\u{00e9}\",\"key\":1}";
+    let pretty = "{\n  \"a\": \"\u{00e9}\u{00e9}\u{00e9}\",\n  \"key\": 1\n}";
+    let mut modal = stub_modal(1, ContentModalTab::Input);
+    modal.input = text_buffer(raw);
+    modal.input.in_flight_pretty = true;
+    modal.search = Some(committed_search("key", raw));
+    let mut state = TracerState {
+        content_modal: Some(modal),
+        ..TracerState::default()
     };
-    let mut buf = SideBuffer::default();
-    apply_first_chunk_and_resolve_ceiling(&mut buf, b"hello world", &cfg);
-    assert_eq!(buf.effective_ceiling, Some(Some(4 * 1024 * 1024)));
+    apply_json_pretty_result(&mut state, 1, ContentSide::Input, Some(pretty.into()));
+    let search = state.content_modal.unwrap().search.unwrap();
+    assert_eq!(
+        search.matches,
+        crate::widget::search::compute_matches(pretty, "key")
+    );
+    assert_eq!(search.current, Some(0));
+}
+
+#[test]
+fn inline_diff_is_skipped_for_long_lines() {
+    let old = format!("{}{}", "a".repeat(8 * 1024), "x");
+    let new = format!("{}{}", "a".repeat(8 * 1024), "y");
+    let render = compute_diff_cache(&old, &new, &default_ceiling());
+    assert_eq!(render.lines.len(), 2);
+    assert!(render.lines.iter().all(|l| l.inline_diff.is_none()));
+}
+
+#[test]
+fn a_diff_of_sides_that_differ_everywhere_stays_complete_without_time() {
+    let side = |tag: &str| -> String { (0..5_000).map(|i| format!("{tag} {i}\n")).collect() };
+    let (input, output) = (side("old"), side("new"));
+    let render = compute_diff_within(
+        &input,
+        &output,
+        &default_ceiling(),
+        std::time::Duration::ZERO,
+    );
+    let texts = |tag| -> Vec<&str> {
+        let lines = render.lines.iter().filter(|l| l.tag == tag);
+        lines.map(|l| l.text.as_str()).collect()
+    };
+    assert!(
+        texts(similar::ChangeTag::Delete)
+            .into_iter()
+            .eq(input.lines())
+    );
+    assert!(
+        texts(similar::ChangeTag::Insert)
+            .into_iter()
+            .eq(output.lines())
+    );
+    assert!(render.lines.iter().all(|l| l.inline_diff.is_none()));
+}
+
+#[test]
+fn line_lookup_matches_str_lines() {
+    for text in [
+        "",
+        "a",
+        "a\n",
+        "a\n\nb",
+        "a\r\nb\r\n",
+        "\n",
+        "\u{00e9}\n\u{00e9}",
+    ] {
+        let mut side = SideBuffer::default();
+        side.set_decoded(ContentRender::Text {
+            text: text.into(),
+            pretty_printed: false,
+        });
+        let got: Vec<&str> = (0..side.line_count())
+            .filter_map(|i| side.line(i).map(|(_, l)| l))
+            .collect();
+        assert_eq!(got, text.lines().collect::<Vec<_>>(), "{text:?}");
+    }
+}
+
+#[test]
+fn text_chunks_are_appended_to_the_decoded_text() {
+    use crate::client::ContentSide;
+    let mut state = TracerState {
+        content_modal: Some(stub_modal(1, ContentModalTab::Input)),
+        ..TracerState::default()
+    };
+    let cfg = default_ceiling();
+    for (offset, bytes, eof) in [(0, "a\nb", false), (3, "c\nd", true)] {
+        let bytes = bytes.as_bytes().to_vec();
+        apply_modal_chunk_with_ceiling(&mut state, 1, ContentSide::Input, offset, bytes, eof, &cfg);
+        state.content_modal.as_ref().unwrap().input.line_count();
+    }
+    let side = &state.content_modal.as_ref().unwrap().input;
+    assert_eq!(side.line_count(), 3);
+    assert_eq!(side.line(1), Some((LineKind::Body, "bc")));
+}
+
+fn far_deadline() -> std::time::Instant {
+    std::time::Instant::now() + std::time::Duration::from_secs(60)
 }

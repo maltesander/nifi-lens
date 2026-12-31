@@ -13,6 +13,7 @@ use crate::client::{BulletinSnapshot, NodeKind, PortDetail, PortKind};
 use crate::theme;
 use crate::view::browser::state::{BrowserState, DetailFocus, DetailSection, DetailSections};
 use crate::widget::panel::Panel;
+use crate::widget::text::truncate_to_width;
 
 pub fn render(
     frame: &mut Frame,
@@ -64,7 +65,7 @@ fn render_identity(frame: &mut Frame, area: Rect, d: &PortDetail, state: &Browse
         let comments = if d.comments.is_empty() {
             "—".to_string()
         } else {
-            truncate(&d.comments, w)
+            truncate_to_width(&d.comments, w)
         };
         vec![
             Line::from(vec![
@@ -89,18 +90,6 @@ fn render_identity(frame: &mut Frame, area: Rect, d: &PortDetail, state: &Browse
             ]),
         ]
     });
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if max == 0 {
-        return String::new();
-    }
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let head: String = s.chars().take(max.saturating_sub(1)).collect();
-        format!("{head}…")
-    }
 }
 
 fn render_recent_bulletins(

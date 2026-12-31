@@ -9,13 +9,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 
 use crate::theme;
-use crate::view::browser::state::version_control_modal::short_id;
 use crate::view::browser::state::{VersionControlDifferenceLoad, VersionControlModalState};
 use crate::widget::modal::LOADING_LABEL;
 use crate::widget::panel::Panel;
-use crate::widget::search::{MatchSpan, SearchState};
+use crate::widget::text::{one_line, render_wrapped, short_id};
 
-pub fn render(frame: &mut Frame, area: Rect, modal: &VersionControlModalState) {
+pub fn render(frame: &mut Frame, area: Rect, modal: &mut VersionControlModalState) {
     if crate::widget::modal::render_too_small(frame, area) {
         return;
     }
@@ -63,7 +62,7 @@ fn render_identity(frame: &mut Frame, area: Rect, modal: &VersionControlModalSta
             return;
         }
     };
-    use nifi_rust_client::dynamic::types::VersionControlInformationDtoState as S;
+    use nifi_rust_client::types::VersionControlInformationDtoState as S;
     let state_word = match id.state {
         S::UpToDate => "UP TO DATE",
         S::Stale => "STALE",
@@ -115,7 +114,7 @@ fn render_identity(frame: &mut Frame, area: Rect, modal: &VersionControlModalSta
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn render_diff_body(frame: &mut Frame, area: Rect, modal: &VersionControlModalState) {
+fn render_diff_body(frame: &mut Frame, area: Rect, modal: &mut VersionControlModalState) {
     match &modal.differences {
         VersionControlDifferenceLoad::Loading => {
             let line = Line::from(Span::styled(LOADING_LABEL, theme::muted()));
@@ -159,11 +158,11 @@ fn render_diff_body(frame: &mut Frame, area: Rect, modal: &VersionControlModalSt
             // Build the body lines.
             let mut all_lines: Vec<Line<'static>> = Vec::new();
             for (section, diffs) in &visible {
-                // Section header line — accent-colored.
+                // Section header line: accent-colored.
                 let header = format!(
                     "─ {} · {} · {} ─",
                     section.component_type,
-                    section.display_label,
+                    one_line(&section.display_label),
                     short_id(&section.component_id)
                 );
                 all_lines.push(Line::from(Span::styled(header, theme::accent())));
@@ -176,78 +175,21 @@ fn render_diff_body(frame: &mut Frame, area: Rect, modal: &VersionControlModalSt
                     let line = Line::from(vec![
                         Span::styled(format!("{:<18}", d.kind), theme::muted()),
                         Span::raw(" "),
-                        Span::styled(d.description.clone(), style),
+                        Span::styled(one_line(&d.description), style),
                     ]);
                     all_lines.push(line);
                 }
                 all_lines.push(Line::from(""));
             }
-            // Apply search highlights if a committed search is active.
-            // Match spans are computed against `searchable_body`, which
-            // is byte-aligned with `all_lines` above, so the per-line
-            // `(byte_start, byte_end)` offsets land cleanly on the
-            // rendered plaintext.
-            if let Some(search) = modal.search.as_ref()
-                && search.committed
-                && !search.matches.is_empty()
-            {
-                apply_search_highlights(&mut all_lines, search);
-            }
-            // Apply scroll offset. `BidirectionalScrollState.vertical.offset`
-            // is a usize that the modal verbs already mutate via
-            // `VerticalScrollState::scroll_by` / `page_up` / `page_down`.
-            let scroll_y = modal.scroll.vertical.offset as u16;
-            let p = Paragraph::new(all_lines)
-                .scroll((scroll_y, 0))
-                .wrap(ratatui::widgets::Wrap { trim: false });
-            frame.render_widget(p, area);
+            // `searchable_body` has the same lines, so match offsets apply.
+            render_wrapped(
+                frame,
+                area,
+                &all_lines,
+                &mut modal.scroll.vertical,
+                modal.search.as_mut(),
+            );
         }
-    }
-}
-
-/// Re-build each line's spans, splitting at every match's
-/// `(byte_start, byte_end)` and applying `UNDERLINED` (plus
-/// `REVERSED | BOLD` for the active match identified by
-/// `search.current`). Caller guarantees the line indices match the
-/// `searchable_body` used by `compute_matches`. This loses per-row
-/// styling on matched lines — matching the trade-off the Bulletins
-/// detail modal accepts.
-fn apply_search_highlights(lines: &mut [Line<'static>], search: &SearchState) {
-    for (line_idx, line) in lines.iter_mut().enumerate() {
-        let per_line: Vec<(usize, &MatchSpan)> = search
-            .matches
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| m.line_idx == line_idx)
-            .collect();
-        if per_line.is_empty() {
-            continue;
-        }
-        // Reconstruct the line's plaintext to drive byte-offset slicing.
-        let plain: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-
-        let mut new_spans: Vec<Span<'static>> = Vec::new();
-        let mut cursor = 0usize;
-        for (global_idx, m) in per_line {
-            if m.byte_start > cursor {
-                new_spans.push(Span::raw(plain[cursor..m.byte_start].to_string()));
-            }
-            let hit = plain[m.byte_start..m.byte_end].to_string();
-            let style = if search.current == Some(global_idx) {
-                theme::search_match_active()
-            } else {
-                theme::search_match()
-            };
-            new_spans.push(Span::styled(hit, style));
-            cursor = m.byte_end;
-        }
-        if cursor < plain.len() {
-            new_spans.push(Span::raw(plain[cursor..].to_string()));
-        }
-        if new_spans.is_empty() {
-            new_spans.push(Span::raw(""));
-        }
-        *line = Line::from(new_spans);
     }
 }
 
@@ -278,7 +220,7 @@ fn render_footer_status(frame: &mut Frame, area: Rect, modal: &VersionControlMod
     };
     let status = match &modal.differences {
         VersionControlDifferenceLoad::Loading => LOADING_LABEL.to_string(),
-        VersionControlDifferenceLoad::Failed(_) => "failed — press r to retry".to_string(),
+        VersionControlDifferenceLoad::Failed(_) => "failed, press r to retry".to_string(),
         VersionControlDifferenceLoad::Loaded(sections) => {
             let mut diff_count = 0usize;
             let mut comp_count = 0usize;
@@ -318,7 +260,7 @@ mod tests {
     use crate::test_support::test_backend;
     use crate::view::browser::state::VersionControlModalState;
     use insta::assert_snapshot;
-    use nifi_rust_client::dynamic::types::VersionControlInformationDtoState;
+    use nifi_rust_client::types::VersionControlInformationDtoState;
     use ratatui::Terminal;
 
     fn modal_with_identity(state: VersionControlInformationDtoState) -> VersionControlModalState {
@@ -343,8 +285,9 @@ mod tests {
     #[test]
     fn renders_identity_for_stale_modified() {
         let mut term = Terminal::new(test_backend(24)).unwrap();
-        let modal = modal_with_identity(VersionControlInformationDtoState::LocallyModifiedAndStale);
-        term.draw(|f| render(f, f.area(), &modal)).unwrap();
+        let mut modal =
+            modal_with_identity(VersionControlInformationDtoState::LocallyModifiedAndStale);
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
         assert_snapshot!(
             "vc_modal_identity_stale_modified",
             format!("{}", term.backend())
@@ -354,16 +297,16 @@ mod tests {
     #[test]
     fn pending_diff_body_shows_loading() {
         let mut term = Terminal::new(test_backend(24)).unwrap();
-        let modal = modal_with_identity(VersionControlInformationDtoState::Stale);
-        term.draw(|f| render(f, f.area(), &modal)).unwrap();
+        let mut modal = modal_with_identity(VersionControlInformationDtoState::Stale);
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
         assert_snapshot!("vc_modal_pending_loading", format!("{}", term.backend()));
     }
 
     #[test]
     fn renders_identity_for_sync_failure() {
         let mut term = Terminal::new(test_backend(24)).unwrap();
-        let modal = modal_with_identity(VersionControlInformationDtoState::SyncFailure);
-        term.draw(|f| render(f, f.area(), &modal)).unwrap();
+        let mut modal = modal_with_identity(VersionControlInformationDtoState::SyncFailure);
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
         assert_snapshot!(
             "vc_modal_identity_sync_failure",
             format!("{}", term.backend())
@@ -385,7 +328,7 @@ mod tests {
     fn loaded_diff_body_renders_sections_by_component() {
         use crate::client::{ComponentDiffSection, RenderedDifference};
         let mut term = Terminal::new(test_backend(28)).unwrap();
-        let modal = loaded_modal_with(
+        let mut modal = loaded_modal_with(
             VersionControlInformationDtoState::LocallyModifiedAndStale,
             false,
             vec![
@@ -420,7 +363,7 @@ mod tests {
                 },
             ],
         );
-        term.draw(|f| render(f, f.area(), &modal)).unwrap();
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
         assert_snapshot!(
             "vc_modal_loaded_two_components",
             format!("{}", term.backend())
@@ -431,7 +374,7 @@ mod tests {
     fn environmental_hidden_collapses_section_when_only_env_diffs() {
         use crate::client::{ComponentDiffSection, RenderedDifference};
         let mut term = Terminal::new(test_backend(24)).unwrap();
-        let modal = loaded_modal_with(
+        let mut modal = loaded_modal_with(
             VersionControlInformationDtoState::Stale,
             false,
             vec![ComponentDiffSection {
@@ -446,7 +389,7 @@ mod tests {
                 }],
             }],
         );
-        term.draw(|f| render(f, f.area(), &modal)).unwrap();
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
         assert_snapshot!(
             "vc_modal_env_hidden_collapses",
             format!("{}", term.backend())
@@ -457,7 +400,7 @@ mod tests {
     fn environmental_shown_renders_dimmed_inline() {
         use crate::client::{ComponentDiffSection, RenderedDifference};
         let mut term = Terminal::new(test_backend(24)).unwrap();
-        let modal = loaded_modal_with(
+        let mut modal = loaded_modal_with(
             VersionControlInformationDtoState::Stale,
             true,
             vec![ComponentDiffSection {
@@ -472,19 +415,19 @@ mod tests {
                 }],
             }],
         );
-        term.draw(|f| render(f, f.area(), &modal)).unwrap();
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
         assert_snapshot!("vc_modal_env_shown_dimmed", format!("{}", term.backend()));
     }
 
     #[test]
     fn loaded_empty_renders_no_local_modifications() {
         let mut term = Terminal::new(test_backend(24)).unwrap();
-        let modal = loaded_modal_with(
+        let mut modal = loaded_modal_with(
             VersionControlInformationDtoState::UpToDate,
             false,
             Vec::new(),
         );
-        term.draw(|f| render(f, f.area(), &modal)).unwrap();
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
         assert_snapshot!("vc_modal_loaded_empty", format!("{}", term.backend()));
     }
 
@@ -495,7 +438,7 @@ mod tests {
         modal.differences = crate::view::browser::state::VersionControlDifferenceLoad::Failed(
             "registry unreachable: timeout".into(),
         );
-        term.draw(|f| render(f, f.area(), &modal)).unwrap();
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
         assert_snapshot!("vc_modal_failed", format!("{}", term.backend()));
     }
 
@@ -503,7 +446,7 @@ mod tests {
     fn footer_shows_diff_count_and_env_state() {
         use crate::client::{ComponentDiffSection, RenderedDifference};
         let mut term = Terminal::new(test_backend(28)).unwrap();
-        let modal = loaded_modal_with(
+        let mut modal = loaded_modal_with(
             VersionControlInformationDtoState::LocallyModified,
             false,
             vec![ComponentDiffSection {
@@ -530,7 +473,7 @@ mod tests {
                 ],
             }],
         );
-        term.draw(|f| render(f, f.area(), &modal)).unwrap();
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
         // Footer should read: "2 differences across 1 components · bundle diffs hidden"
         assert_snapshot!("vc_modal_footer_diff_count", format!("{}", term.backend()));
     }
@@ -538,9 +481,9 @@ mod tests {
     #[test]
     fn footer_pending_shows_loading() {
         let mut term = Terminal::new(test_backend(24)).unwrap();
-        let modal = modal_with_identity(VersionControlInformationDtoState::Stale);
+        let mut modal = modal_with_identity(VersionControlInformationDtoState::Stale);
         // differences stays Pending
-        term.draw(|f| render(f, f.area(), &modal)).unwrap();
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
         assert_snapshot!("vc_modal_footer_pending", format!("{}", term.backend()));
     }
 
@@ -578,8 +521,9 @@ mod tests {
             committed: true,
             matches,
             current: Some(1),
+            ..Default::default()
         });
-        term.draw(|f| render(f, f.area(), &modal)).unwrap();
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
         assert_snapshot!("vc_modal_search_highlights", format!("{}", term.backend()));
     }
 
@@ -594,8 +538,9 @@ mod tests {
             committed: false,
             matches: Vec::new(),
             current: None,
+            ..Default::default()
         });
-        term.draw(|f| render(f, f.area(), &modal)).unwrap();
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
         assert_snapshot!(
             "vc_modal_footer_search_input_strip",
             format!("{}", term.backend())
@@ -609,7 +554,7 @@ mod tests {
         modal.differences = crate::view::browser::state::VersionControlDifferenceLoad::Failed(
             "registry unreachable".into(),
         );
-        term.draw(|f| render(f, f.area(), &modal)).unwrap();
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
         assert_snapshot!("vc_modal_footer_failed", format!("{}", term.backend()));
     }
 
@@ -618,8 +563,8 @@ mod tests {
         use ratatui::backend::TestBackend;
         let backend = TestBackend::new(40, 15);
         let mut term = Terminal::new(backend).unwrap();
-        let modal = modal_with_identity(VersionControlInformationDtoState::Stale);
-        term.draw(|f| render(f, f.area(), &modal)).unwrap();
+        let mut modal = modal_with_identity(VersionControlInformationDtoState::Stale);
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
         assert_snapshot!("vc_modal_below_minimum_size", format!("{}", term.backend()));
     }
 
@@ -628,21 +573,21 @@ mod tests {
         use ratatui::backend::TestBackend;
         let backend = TestBackend::new(60, 20);
         let mut term = Terminal::new(backend).unwrap();
-        let modal = modal_with_identity(VersionControlInformationDtoState::Stale);
-        term.draw(|f| render(f, f.area(), &modal)).unwrap();
+        let mut modal = modal_with_identity(VersionControlInformationDtoState::Stale);
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
         assert_snapshot!("vc_modal_narrow_60x20", format!("{}", term.backend()));
     }
 
     /// Regression test: `RemoteProcessGroup` component-type diffs must appear
     /// in the diff body. The renderer uses the raw `component_type` string
-    /// verbatim in the section header — this test pins that behaviour so a
+    /// verbatim in the section header. This test pins that behaviour so a
     /// future per-type dispatcher cannot accidentally drop RPG sections.
     #[test]
     fn diff_modal_renders_remote_process_group_section() {
         use crate::client::{ComponentDiffSection, RenderedDifference};
 
         let mut term = Terminal::new(test_backend(28)).unwrap();
-        let modal = loaded_modal_with(
+        let mut modal = loaded_modal_with(
             VersionControlInformationDtoState::LocallyModified,
             false,
             vec![ComponentDiffSection {
@@ -657,7 +602,7 @@ mod tests {
                 }],
             }],
         );
-        term.draw(|f| render(f, f.area(), &modal)).unwrap();
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
         let out = format!("{}", term.backend());
         assert!(
             out.contains("Remote Process Group"),
@@ -667,5 +612,90 @@ mod tests {
             out.contains("targetUris"),
             "missing targetUris field diff in diff body: {out:?}"
         );
+    }
+
+    fn section_with(descriptions: Vec<String>) -> crate::client::ComponentDiffSection {
+        crate::client::ComponentDiffSection {
+            component_id: "abcdabcd".into(),
+            component_name: "X".into(),
+            component_type: "Processor".into(),
+            display_label: "X".into(),
+            differences: descriptions
+                .into_iter()
+                .map(|description| crate::client::RenderedDifference {
+                    kind: "PROPERTY_CHANGED".into(),
+                    description,
+                    environmental: false,
+                })
+                .collect(),
+        }
+    }
+
+    fn committed_search(body: &str, query: &str) -> crate::widget::search::SearchState {
+        let matches = crate::widget::search::compute_matches(body, query);
+        assert!(!matches.is_empty());
+        crate::widget::search::SearchState {
+            query: query.into(),
+            committed: true,
+            matches,
+            current: Some(0),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn search_in_multi_line_descriptions_does_not_panic() {
+        let mut modal = loaded_modal_with(
+            VersionControlInformationDtoState::Stale,
+            false,
+            vec![section_with(vec![
+                format!("select a\nfrom b\nwhere {} needle", "x".repeat(60)),
+                "\u{00e9}".into(),
+                "\u{00e9}".into(),
+                "\u{00e9}".into(),
+            ])],
+        );
+        modal.search = Some(committed_search(&modal.searchable_body(), "needle"));
+        let mut term = Terminal::new(test_backend(24)).unwrap();
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
+        assert!(format!("{}", term.backend()).contains("needle"));
+    }
+
+    #[test]
+    fn end_shows_the_last_row_and_page_up_moves_back() {
+        let rows = (0..60).map(|i| format!("row-{i:02}")).collect();
+        let mut modal = loaded_modal_with(
+            VersionControlInformationDtoState::Stale,
+            false,
+            vec![section_with(rows)],
+        );
+        let mut term = Terminal::new(test_backend(24)).unwrap();
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
+        modal.scroll.vertical.jump_bottom(usize::MAX);
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
+        assert!(format!("{}", term.backend()).contains("row-59"));
+        modal.scroll.vertical.page_up();
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
+        assert!(!format!("{}", term.backend()).contains("row-59"));
+    }
+
+    #[test]
+    fn cycling_to_an_off_screen_match_scrolls_it_into_view() {
+        let mut rows: Vec<String> = (0..60).map(|i| format!("row-{i:02}")).collect();
+        rows[0].push_str(" needle");
+        rows[50].push_str(" needle");
+        let mut browser = crate::view::browser::state::BrowserState::new();
+        let mut modal = loaded_modal_with(
+            VersionControlInformationDtoState::Stale,
+            false,
+            vec![section_with(rows)],
+        );
+        modal.search = Some(committed_search(&modal.searchable_body(), "needle"));
+        browser.version_modal = Some(modal);
+        browser.version_modal_search_cycle_next();
+        let mut modal = browser.version_modal.take().unwrap();
+        let mut term = Terminal::new(test_backend(24)).unwrap();
+        term.draw(|f| render(f, f.area(), &mut modal)).unwrap();
+        assert!(format!("{}", term.backend()).contains("row-50 needle"));
     }
 }

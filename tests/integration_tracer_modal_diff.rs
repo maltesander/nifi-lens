@@ -10,23 +10,23 @@
 //!
 //! Stages exercised:
 //!
-//! - `transform/UpdateRecord-cancel-old` — JSON ↔ JSON (PENDING → CANCELLED).
-//! - `transform/ConvertRecord-csv2json` — CSV → JSON (mime mismatch; the
+//! - `transform/UpdateRecord-cancel-old`: JSON ↔ JSON (PENDING → CANCELLED).
+//! - `transform/ConvertRecord-csv2json`: CSV → JSON (mime mismatch; the
 //!   Tracer diff tab is grayed out for this stage).
-//! - `sink-us/UpdateRecord-parquet-tag` — Parquet ↔ Parquet (adds audit_id).
-//! - `sink-apac/UpdateRecord-avro-tag` — Avro ↔ Avro (adds audit_id).
+//! - `sink-us/UpdateRecord-parquet-tag`: Parquet ↔ Parquet (adds audit_id).
+//! - `sink-apac/UpdateRecord-avro-tag`: Avro ↔ Avro (adds audit_id).
 //!
 //! This exercises the end-to-end shape of the diff-tab eligibility
-//! gate on a real NiFi cluster — mime match, size under the 512 KiB
-//! cap, and byte inequality — across every supported NiFi version.
+//! gate (mime match, size under the 512 KiB cap, and byte inequality) on
+//! a real NiFi cluster, across every tested NiFi version.
 //!
-//! Gated on `--ignored` — kicked off by `./integration-tests/run.sh`.
+//! Gated on `--ignored`: kicked off by `./integration-tests/run.sh`.
 
 use std::time::Duration;
 
 use nifi_lens::client::tracer::ContentSide;
-use nifi_lens::client::{NifiClient, NodeKind};
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::client::{NifiClient, NodeKind, ProvenanceEventSummary};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 use nifi_lens::error::NifiLensError;
 
 #[path = "common/mod.rs"]
@@ -48,7 +48,6 @@ async fn make_client(version: &str, username: &str, password: &str, ca_path: &st
             username: username.to_string(),
             password: password.to_string(),
         },
-        version_strategy: VersionStrategy::Closest,
         insecure_tls: false,
         ca_cert_path: Some(ca_path.into()),
         proxied_entities_chain: None,
@@ -125,7 +124,7 @@ fn hex_dump(bytes: &[u8], n: usize) -> String {
 
 /// Find the most-recent CONTENT_MODIFIED event whose input bytes still
 /// match `input_validator(...)`. Skips events whose content claim has
-/// been recycled (NiFi's content claim allocator on clustered 2.10.0
+/// been recycled (NiFi's content claim allocator on clustered 2.13.0
 /// reuses claim slots aggressively, so an old event's recorded
 /// `(claim_id, offset, length)` may now point at unrelated bytes from
 /// a sibling pipeline branch).
@@ -135,14 +134,14 @@ async fn wait_for_event(
     version: &str,
     component_label: &str,
     input_validator: impl Fn(&[u8]) -> bool,
-) -> Option<i64> {
+) -> Option<ProvenanceEventSummary> {
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
     loop {
         let snap = match client.latest_events(component_id, 25).await {
             Ok(s) => s,
             Err(NifiLensError::LatestProvenanceEventsFailed { .. }) => {
                 eprintln!(
-                    "  latest_events error on {component_label} ({version}) — skipping component"
+                    "  latest_events error on {component_label} ({version}), skipping component"
                 );
                 return None;
             }
@@ -152,8 +151,8 @@ async fn wait_for_event(
         // output content claims pointing at distinct bytes. Filter to
         // those, then fetch the input content for each candidate and
         // accept the first one whose bytes still match the expected
-        // shape. On NiFi 2.10.0 clustered, content claims are GC'd
-        // aggressively under load — a CONTENT_MODIFIED event from
+        // shape. On NiFi 2.13.0 clustered, content claims are GC'd
+        // aggressively under load: a CONTENT_MODIFIED event from
         // earlier in the harness run may have its claim recycled to
         // hold bytes from an unrelated pipeline.
         let candidates: Vec<&_> = snap
@@ -163,7 +162,13 @@ async fn wait_for_event(
             .collect();
         for candidate in &candidates {
             let input = match client
-                .provenance_content_range(candidate.event_id, ContentSide::Input, 0, 4096)
+                .provenance_content_range(
+                    candidate.event_id,
+                    candidate.cluster_node_id.as_deref(),
+                    ContentSide::Input,
+                    0,
+                    4096,
+                )
                 .await
             {
                 Ok(s) => s.bytes,
@@ -175,12 +180,12 @@ async fn wait_for_event(
                     snap.events.len(),
                     candidate.event_id
                 );
-                return Some(candidate.event_id);
+                return Some((*candidate).clone());
             }
         }
         if std::time::Instant::now() >= deadline {
             eprintln!(
-                "  no CONTENT_MODIFIED {component_label} event with valid input shape after 2 min on {version} — skipping"
+                "  no CONTENT_MODIFIED {component_label} event with valid input shape after 2 min on {version}, skipping"
             );
             return None;
         }
@@ -197,28 +202,40 @@ async fn wait_for_event(
 /// failure so callers can skip the assertion gracefully.
 async fn fetch_both_sides(
     client: &NifiClient,
-    event_id: i64,
+    event: &ProvenanceEventSummary,
     version: &str,
     label: &str,
 ) -> Option<(Vec<u8>, Vec<u8>)> {
     let input = match client
-        .provenance_content_range(event_id, ContentSide::Input, 0, FIRST_CHUNK)
+        .provenance_content_range(
+            event.event_id,
+            event.cluster_node_id.as_deref(),
+            ContentSide::Input,
+            0,
+            FIRST_CHUNK,
+        )
         .await
     {
         Ok(s) => s,
         Err(NifiLensError::ProvenanceContentFetchFailed { .. }) => {
-            eprintln!("  {label} input content GC'd on {version} — skipping");
+            eprintln!("  {label} input content GC'd on {version}, skipping");
             return None;
         }
         Err(other) => panic!("{label} input fetch on {version} failed: {other:?}"),
     };
     let output = match client
-        .provenance_content_range(event_id, ContentSide::Output, 0, FIRST_CHUNK)
+        .provenance_content_range(
+            event.event_id,
+            event.cluster_node_id.as_deref(),
+            ContentSide::Output,
+            0,
+            FIRST_CHUNK,
+        )
         .await
     {
         Ok(s) => s,
         Err(NifiLensError::ProvenanceContentFetchFailed { .. }) => {
-            eprintln!("  {label} output content GC'd on {version} — skipping");
+            eprintln!("  {label} output content GC'd on {version}, skipping");
             return None;
         }
         Err(other) => panic!("{label} output fetch on {version} failed: {other:?}"),
@@ -242,7 +259,7 @@ async fn diff_pipeline_events_are_diffable_against_all_fixture_versions() {
     // header includes "order_id" and "ORD-" appears as a row prefix
     // (e.g. `ORD-0000001,…`). After ConvertRecord-csv2json the same
     // tokens appear inside JSON fields, so a single substring check
-    // for `ORD-` works across both CSV and JSON sides — combined with
+    // for `ORD-` works across both CSV and JSON sides: combined with
     // the leading-byte shape check this is sufficient.
     let json_validator = |bytes: &[u8]| {
         std::str::from_utf8(bytes)
@@ -277,7 +294,7 @@ async fn diff_pipeline_events_are_diffable_against_all_fixture_versions() {
             &snapshot.nodes,
             "orders-pipeline/transform",
             "UpdateRecord-cancel-old",
-        ) && let Some(event_id) = wait_for_event(
+        ) && let Some(event) = wait_for_event(
             &client,
             &upd_json_id,
             version,
@@ -286,7 +303,7 @@ async fn diff_pipeline_events_are_diffable_against_all_fixture_versions() {
         )
         .await
             && let Some((input, output)) =
-                fetch_both_sides(&client, event_id, version, "UpdateRecord-cancel-old").await
+                fetch_both_sides(&client, &event, version, "UpdateRecord-cancel-old").await
         {
             assert!(
                 !input.is_empty() && !output.is_empty(),
@@ -306,7 +323,7 @@ async fn diff_pipeline_events_are_diffable_against_all_fixture_versions() {
             assert!(
                 input_trim.starts_with('[') || input_trim.starts_with('{'),
                 "UpdateRecord-cancel-old input should parse as JSON on {version} (got: {:?}…)",
-                &input_trim.get(..40).unwrap_or(input_trim)
+                input_trim.get(..40).unwrap_or(input_trim)
             );
             assert!(
                 output_trim.starts_with('[') || output_trim.starts_with('{'),
@@ -320,7 +337,7 @@ async fn diff_pipeline_events_are_diffable_against_all_fixture_versions() {
                 "UpdateRecord-cancel-old output should contain CANCELLED status on {version}"
             );
         } else {
-            eprintln!("  UpdateRecord-cancel-old: preconditions unmet — skipping on {version}");
+            eprintln!("  UpdateRecord-cancel-old: preconditions unmet, skipping on {version}");
         }
 
         // 2. transform/ConvertRecord-csv2json: CSV → JSON (mime mismatch;
@@ -330,7 +347,7 @@ async fn diff_pipeline_events_are_diffable_against_all_fixture_versions() {
             &snapshot.nodes,
             "orders-pipeline/transform",
             "ConvertRecord-csv2json",
-        ) && let Some(event_id) = wait_for_event(
+        ) && let Some(event) = wait_for_event(
             &client,
             &convert_id,
             version,
@@ -339,7 +356,7 @@ async fn diff_pipeline_events_are_diffable_against_all_fixture_versions() {
         )
         .await
             && let Some((input, output)) =
-                fetch_both_sides(&client, event_id, version, "ConvertRecord-csv2json").await
+                fetch_both_sides(&client, &event, version, "ConvertRecord-csv2json").await
         {
             assert!(
                 !input.is_empty() && !output.is_empty(),
@@ -364,16 +381,16 @@ async fn diff_pipeline_events_are_diffable_against_all_fixture_versions() {
             assert!(
                 output_trim.starts_with('[') || output_trim.starts_with('{'),
                 "ConvertRecord-csv2json output should be JSON on {version} (got: {:?}…)",
-                &output_trim.get(..40).unwrap_or(output_trim)
+                output_trim.get(..40).unwrap_or(output_trim)
             );
         } else {
-            eprintln!("  ConvertRecord-csv2json: preconditions unmet — skipping on {version}");
+            eprintln!("  ConvertRecord-csv2json: preconditions unmet, skipping on {version}");
         }
 
         // 3. sink-us/UpdateRecord-parquet-tag: Parquet ↔ Parquet (same
         //    format, exercises the Tracer diff-tab eligibility gate
         //    on Parquet content). The processor mutates an existing
-        //    `/status` field by appending "-AUDITED" — schema-compatible
+        //    `/status` field by appending "-AUDITED": schema-compatible
         //    so the writer (which inherits the reader's schema)
         //    preserves the change, producing byte-different output.
         //
@@ -384,7 +401,7 @@ async fn diff_pipeline_events_are_diffable_against_all_fixture_versions() {
             &snapshot.nodes,
             "orders-pipeline/sink-us",
             "UpdateRecord-parquet-tag",
-        ) && let Some(event_id) = wait_for_event(
+        ) && let Some(event) = wait_for_event(
             &client,
             &upd_parquet_id,
             version,
@@ -393,7 +410,7 @@ async fn diff_pipeline_events_are_diffable_against_all_fixture_versions() {
         )
         .await
             && let Some((input, output)) =
-                fetch_both_sides(&client, event_id, version, "UpdateRecord-parquet-tag").await
+                fetch_both_sides(&client, &event, version, "UpdateRecord-parquet-tag").await
         {
             assert!(
                 !input.is_empty() && !output.is_empty(),
@@ -417,7 +434,7 @@ async fn diff_pipeline_events_are_diffable_against_all_fixture_versions() {
                  producing byte-different output"
             );
         } else {
-            eprintln!("  UpdateRecord-parquet-tag: preconditions unmet — skipping on {version}");
+            eprintln!("  UpdateRecord-parquet-tag: preconditions unmet, skipping on {version}");
         }
 
         // 4. sink-apac/UpdateRecord-avro-tag: Avro ↔ Avro (same format,
@@ -432,7 +449,7 @@ async fn diff_pipeline_events_are_diffable_against_all_fixture_versions() {
             &snapshot.nodes,
             "orders-pipeline/sink-apac",
             "UpdateRecord-avro-tag",
-        ) && let Some(event_id) = wait_for_event(
+        ) && let Some(event) = wait_for_event(
             &client,
             &upd_avro_id,
             version,
@@ -441,7 +458,7 @@ async fn diff_pipeline_events_are_diffable_against_all_fixture_versions() {
         )
         .await
             && let Some((input, output)) =
-                fetch_both_sides(&client, event_id, version, "UpdateRecord-avro-tag").await
+                fetch_both_sides(&client, &event, version, "UpdateRecord-avro-tag").await
         {
             assert!(
                 !input.is_empty() && !output.is_empty(),
@@ -465,7 +482,7 @@ async fn diff_pipeline_events_are_diffable_against_all_fixture_versions() {
                  producing byte-different output"
             );
         } else {
-            eprintln!("  UpdateRecord-avro-tag: preconditions unmet — skipping on {version}");
+            eprintln!("  UpdateRecord-avro-tag: preconditions unmet, skipping on {version}");
         }
     }
 }

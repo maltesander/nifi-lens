@@ -45,6 +45,7 @@ use crate::theme;
 use crate::view::browser::state::{BrowserState, DetailFocus, DetailSection, DetailSections};
 use crate::widget::panel::Panel;
 use crate::widget::severity::{format_severity_label, severity_style};
+use crate::widget::text::{clock_time, offset_u16, skip_cols, truncate_to_width};
 
 pub fn render(
     frame: &mut Frame,
@@ -61,7 +62,7 @@ pub fn render(
 
     // 2. Inner vertical layout.
     //    identity:    4  (2 borders + 2 content lines)
-    //    properties(+validation): Min(N) — sized to keep ≥2 data rows in
+    //    properties(+validation): Min(N), sized to keep ≥2 data rows in
     //      Properties even when the (variable-height) Validation panel is
     //      present. 3 chrome + 2 data rows = 5 for Properties; Validation
     //      panel takes its own height on top.
@@ -82,7 +83,7 @@ pub fn render(
             // Identity grew from 4 → 5 to fit the 3-line inline
             // sparkline strip on the right half. Eats one row from
             // Properties+Validation's `Min` budget; the budget already
-            // tolerates that — the smallest value at this point is
+            // tolerates that. The smallest value at this point is
             // 5 (chrome+2 data rows) which still leaves Properties
             // visible on a 24-row terminal.
             Constraint::Length(5),
@@ -124,14 +125,17 @@ fn render_identity_panel(frame: &mut Frame, area: Rect, d: &ProcessorDetail, sta
         vec![
             Line::from(vec![
                 Span::styled("type   ", theme::muted()),
-                Span::raw(truncate(
+                Span::raw(truncate_to_width(
                     &d.type_name,
                     inner.width.saturating_sub(7) as usize,
                 )),
             ]),
             Line::from(vec![
                 Span::styled("bundle ", theme::muted()),
-                Span::raw(truncate(&d.bundle, inner.width.saturating_sub(7) as usize)),
+                Span::raw(truncate_to_width(
+                    &d.bundle,
+                    inner.width.saturating_sub(7) as usize,
+                )),
             ]),
         ]
     });
@@ -206,7 +210,10 @@ fn render_validation_errors_panel(
         .iter()
         .map(|e| Line::from(Span::styled(e.as_str(), theme::error())))
         .collect();
-    frame.render_widget(Paragraph::new(lines).scroll((0, x_offset as u16)), inner);
+    frame.render_widget(
+        Paragraph::new(lines).scroll((0, offset_u16(x_offset))),
+        inner,
+    );
 }
 
 fn render_properties_panel(
@@ -261,7 +268,7 @@ fn render_properties_panel(
         .map(|(k, v)| {
             let value_cell = match super::format_property_value(v, &owning_pg_id, state) {
                 Some(formatted) => Cell::from(formatted),
-                None => Cell::from(char_skip(v, x_offset)),
+                None => Cell::from(skip_cols(v, x_offset)),
             };
             Row::new(vec![Cell::from(k.clone()), value_cell])
         })
@@ -336,14 +343,14 @@ fn render_connections_panel(
             };
             Row::new(vec![
                 Cell::from(dir.to_string()),
-                Cell::from(char_skip(&e.connection_name, x_offset)),
+                Cell::from(skip_cols(&e.connection_name, x_offset)),
                 Cell::from(e.queued_display.clone()),
                 Cell::from(target),
             ])
         })
         .collect();
 
-    // QUEUED must fit NiFi's `"5,500 (50 MB)"` — up to ~16 chars.
+    // QUEUED must fit NiFi's `"5,500 (50 MB)"`, up to ~16 chars.
     let widths = [
         Constraint::Length(4),
         Constraint::Fill(2),
@@ -390,7 +397,7 @@ fn render_recent_bulletins_panel(
         0
     };
 
-    // Collect ALL matching bulletins (no cap) — the Table scrolls.
+    // Collect ALL matching bulletins (no cap). The Table scrolls.
     let matching: Vec<&BulletinSnapshot> =
         bulletins.iter().filter(|b| b.source_id == d.id).collect();
     let total = matching.len();
@@ -408,12 +415,12 @@ fn render_recent_bulletins_panel(
             let sev_label = format_severity_label(&b.level);
             let sev_style = severity_style(&b.level);
             Row::new(vec![
-                Cell::from(short_time(&b.timestamp_iso, &b.timestamp_human)),
+                Cell::from(clock_time(&b.timestamp_iso, &b.timestamp_human)),
                 Cell::from(sev_label).style(sev_style),
                 {
                     let msg = crate::view::bulletins::state::strip_component_prefix(&b.message)
                         .to_string();
-                    Cell::from(char_skip(&msg, x_offset))
+                    Cell::from(skip_cols(&msg, x_offset))
                 },
             ])
         })
@@ -432,42 +439,6 @@ fn render_recent_bulletins_panel(
         state.select(Some(rows[bul_idx]));
     }
     frame.render_stateful_widget(table, inner, &mut state);
-}
-
-/// Extract `HH:MM:SS` from an ISO-8601 timestamp, falling back to a
-/// short slice of the human-readable form when the ISO field is empty.
-fn short_time(iso: &str, human: &str) -> String {
-    if iso.len() >= 19 {
-        let t = &iso[11..19];
-        if t.as_bytes().get(2) == Some(&b':') && t.as_bytes().get(5) == Some(&b':') {
-            return t.to_string();
-        }
-    }
-    // Fallback: if the human string has `HH:MM:SS` somewhere, grab it.
-    for i in 0..human.len().saturating_sub(7) {
-        let slice = &human[i..i + 8];
-        if slice.as_bytes()[2] == b':' && slice.as_bytes()[5] == b':' {
-            return slice.to_string();
-        }
-    }
-    "--:--:--".to_string()
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if max == 0 {
-        return String::new();
-    }
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let head: String = s.chars().take(max.saturating_sub(1)).collect();
-        format!("{head}…")
-    }
-}
-
-/// Skip the first `n` Unicode scalar values from `s`, returning the remainder.
-fn char_skip(s: &str, n: usize) -> String {
-    s.chars().skip(n).collect()
 }
 
 #[cfg(test)]

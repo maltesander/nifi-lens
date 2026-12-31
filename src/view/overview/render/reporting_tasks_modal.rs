@@ -24,6 +24,7 @@ use crate::view::overview::reporting_tasks_modal::{
 };
 use crate::widget::modal::LOADING_LABEL;
 use crate::widget::panel::Panel;
+use crate::widget::text::truncate_to_width;
 
 /// A view-model wrapper around the cluster snapshot's
 /// `EndpointState<ReportingTasksSnapshot>` so the renderer can pattern-
@@ -103,7 +104,15 @@ pub fn render(
             render_detail_pane(frame, cols[1], state, snapshot, bulletins);
         }
     }
-    crate::widget::modal::render_verb_hint_strip(frame, rows[1], OverviewReportingTasksVerb::all());
+    if state.search.input_active {
+        crate::widget::search::render_search_input(frame, rows[1], &state.search);
+    } else {
+        crate::widget::modal::render_verb_hint_strip(
+            frame,
+            rows[1],
+            OverviewReportingTasksVerb::all(),
+        );
+    }
 }
 
 fn render_centered(frame: &mut Frame, area: Rect, msg: &str, style: Style) {
@@ -161,8 +170,8 @@ fn build_list_row(task: &ReportingTaskRow, selected: bool, _width: usize) -> Lin
     let icon = state_icon_span(task);
     let validation = validation_chip_span(task);
     let threads = format!("{}t", task.active_thread_count);
-    let period = truncate_chars(&task.scheduling_period, 6);
-    let name = truncate_chars(&task.name, 20);
+    let period = truncate_to_width(&task.scheduling_period, 6);
+    let name = truncate_to_width(&task.name, 20);
 
     let row_style = if selected {
         Style::default().add_modifier(Modifier::REVERSED)
@@ -204,19 +213,6 @@ fn validation_chip_span(task: &ReportingTaskRow) -> Span<'static> {
     }
 }
 
-fn truncate_chars(s: &str, max: usize) -> String {
-    let count = s.chars().count();
-    if count <= max {
-        s.to_string()
-    } else if max == 0 {
-        String::new()
-    } else {
-        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-        out.push('…');
-        out
-    }
-}
-
 /// Detects `#{name}` references in a NiFi property value.
 /// Honors `##{...}` as a literal escape (NOT a real ref).
 pub fn contains_param_ref(s: &str) -> bool {
@@ -224,7 +220,7 @@ pub fn contains_param_ref(s: &str) -> bool {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'#' && i + 1 < bytes.len() && bytes[i + 1] == b'#' {
-            // Escape: ##{...} — skip past the closing brace if present.
+            // Escape: ##{...}, skip past the closing brace if present.
             if i + 2 < bytes.len()
                 && bytes[i + 2] == b'{'
                 && let Some(close) = bytes[i + 3..].iter().position(|&b| b == b'}')
@@ -311,7 +307,7 @@ fn render_identity_subpanel(frame: &mut Frame, area: Rect, task: &ReportingTaskR
             task.name.clone(),
             Style::default().add_modifier(Modifier::BOLD),
         )),
-        Line::from(Span::raw(truncate_chars(
+        Line::from(Span::raw(truncate_to_width(
             &task.task_type,
             inner.width as usize,
         ))),
@@ -473,7 +469,7 @@ fn render_bulletins_subpanel(
             Row::new(vec![
                 Cell::from(b.timestamp_human.clone()),
                 Cell::from(Span::styled(b.level.clone(), level_style(&b.level))),
-                Cell::from(truncate_chars(&b.message, 80)),
+                Cell::from(truncate_to_width(&b.message, 80)),
             ])
         })
         .collect();

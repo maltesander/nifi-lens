@@ -6,11 +6,11 @@ pub const KIB: u64 = 1024;
 pub const MIB: u64 = 1024 * KIB;
 pub const GIB: u64 = 1024 * MIB;
 
-/// 512 MiB — test-fixture value for `heap_used_bytes` on synthetic
+/// 512 MiB: test-fixture value for `heap_used_bytes` on synthetic
 /// `NodeHealthRow` / snapshot inputs.
 pub const FIXTURE_HEAP_USED: u64 = 512 * MIB;
 
-/// 1 GiB — test-fixture value for `heap_max_bytes` on synthetic
+/// 1 GiB: test-fixture value for `heap_max_bytes` on synthetic
 /// `NodeHealthRow` / snapshot inputs.
 pub const FIXTURE_HEAP_MAX: u64 = GIB;
 

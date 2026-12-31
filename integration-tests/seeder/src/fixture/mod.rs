@@ -10,7 +10,7 @@ pub mod reporting_tasks;
 pub mod services;
 pub mod versioned;
 
-use nifi_rust_client::dynamic::DynamicClient;
+use nifi_rust_client::NifiClient;
 
 use crate::entities::make_pg;
 use crate::error::{Result, SeederError};
@@ -20,12 +20,12 @@ use crate::marker::FIXTURE_MARKER_NAME;
 /// with the full fixture topology. Assumes the cluster has already been
 /// nuke-and-repaved (or is fresh).
 pub async fn seed(
-    client: &DynamicClient,
+    client: &NifiClient,
     detected_version: &semver::Version,
     break_after: std::time::Duration,
 ) -> Result<()> {
     tracing::info!("ensuring registry-client and fixture bucket");
-    let registry_ids = registry::seed(client).await?;
+    let registry_ids = registry::seed(client, detected_version).await?;
 
     tracing::info!("seeding controller services at root");
     let service_ids = services::seed(client, "root").await?;
@@ -81,10 +81,10 @@ pub async fn seed(
 /// NiFi 2.6.0's GenerateFlowFile uses `generate-ff-custom-text` as the
 /// descriptor key (display name "Custom Text"). From 2.9.0 the key was
 /// renamed to match the display name. Setting the wrong key silently
-/// turns the value into a user-defined dynamic flowfile attribute —
+/// turns the value into a user-defined dynamic flowfile attribute,
 /// GenerateFlowFile then emits 0-byte flowfiles with the full payload
 /// as an attribute. The 2.8 cutoff is a conservative guess between our
-/// floor (2.6.0) and ceiling (2.10.0); revisit if we add a fixture
+/// floor (2.6.0) and ceiling (2.13.0); revisit if we add a fixture
 /// version in between.
 pub fn custom_text_property_key(version: &semver::Version) -> &'static str {
     if version.major < 2 || (version.major == 2 && version.minor < 9) {
@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn custom_text_key_uses_modern_on_ceiling() {
-        let v = semver::Version::parse("2.10.0").unwrap();
+        let v = semver::Version::parse("2.13.0").unwrap();
         assert_eq!(custom_text_property_key(&v), "Custom Text");
     }
 

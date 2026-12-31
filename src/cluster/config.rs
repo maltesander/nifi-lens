@@ -1,6 +1,6 @@
 //! Polling cadences for cluster-wide endpoints. Deserialized from the
 //! `[polling.cluster]` section of `config.toml`. Duration fields use the
-//! humantime format (`"10s"`, `"30s"`, `"5m"`).
+//! format of the `duration` module (`"10s"`, `"30s"`, `"5m"`).
 
 use std::time::Duration;
 
@@ -8,30 +8,30 @@ use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct ClusterPollingConfig {
-    #[serde(default = "default_root_pg_status", with = "humantime_serde")]
+    #[serde(default = "default_root_pg_status", with = "crate::duration")]
     pub root_pg_status: Duration,
-    #[serde(default = "default_controller_services", with = "humantime_serde")]
+    #[serde(default = "default_controller_services", with = "crate::duration")]
     pub controller_services: Duration,
-    #[serde(default = "default_controller_status", with = "humantime_serde")]
+    #[serde(default = "default_controller_status", with = "crate::duration")]
     pub controller_status: Duration,
-    #[serde(default = "default_system_diagnostics", with = "humantime_serde")]
+    #[serde(default = "default_system_diagnostics", with = "crate::duration")]
     pub system_diagnostics: Duration,
-    #[serde(default = "default_bulletins", with = "humantime_serde")]
+    #[serde(default = "default_bulletins", with = "crate::duration")]
     pub bulletins: Duration,
-    #[serde(default = "default_cluster_nodes", with = "humantime_serde")]
+    #[serde(default = "default_cluster_nodes", with = "crate::duration")]
     pub cluster_nodes: Duration,
-    #[serde(default = "default_tls_certs", with = "humantime_serde")]
+    #[serde(default = "default_tls_certs", with = "crate::duration")]
     pub tls_certs: Duration,
-    #[serde(default = "default_connections_by_pg", with = "humantime_serde")]
+    #[serde(default = "default_connections_by_pg", with = "crate::duration")]
     pub connections_by_pg: Duration,
-    #[serde(default = "default_version_control", with = "humantime_serde")]
+    #[serde(default = "default_version_control", with = "crate::duration")]
     pub version_control: Duration,
     #[serde(
         default = "default_parameter_context_bindings",
-        with = "humantime_serde"
+        with = "crate::duration"
     )]
     pub parameter_context_bindings: Duration,
-    #[serde(default = "default_reporting_tasks", with = "humantime_serde")]
+    #[serde(default = "default_reporting_tasks", with = "crate::duration")]
     pub reporting_tasks: Duration,
     /// Cadence for the per-selection sparkline worker
     /// (`/flow/{type}/{id}/status/history`). Selection-scoped, so the
@@ -39,7 +39,7 @@ pub struct ClusterPollingConfig {
     /// processor / PG / connection. Shorter cadences trade NiFi load
     /// for faster sparkline updates; the default mirrors the other
     /// per-PG fan-out cadences.
-    #[serde(default = "default_status_history", with = "humantime_serde")]
+    #[serde(default = "default_status_history", with = "crate::duration")]
     pub status_history: Duration,
     /// Cadence for the Events watch sub-mode tail loop. Drives how often
     /// the watch worker submits a fresh provenance query to pull newly
@@ -51,9 +51,9 @@ pub struct ClusterPollingConfig {
         deserialize_with = "deserialize_clamped_events_tail"
     )]
     pub events_tail: Duration,
-    #[serde(default = "default_about", with = "humantime_serde")]
+    #[serde(default = "default_about", with = "crate::duration")]
     pub about: Duration,
-    #[serde(default = "default_max_interval", with = "humantime_serde")]
+    #[serde(default = "default_max_interval", with = "crate::duration")]
     pub max_interval: Duration,
     #[serde(default = "default_jitter_percent")]
     pub jitter_percent: u8,
@@ -133,7 +133,7 @@ fn default_about() -> Duration {
     Duration::from_secs(300)
 }
 
-/// Deserialize `[polling.cluster] events_tail` as a humantime duration,
+/// Deserialize `[polling.cluster] events_tail` as a duration,
 /// then clamp into `[100ms, 60s]`. Out-of-range values emit a
 /// `tracing::warn!` (mirroring the `[events] watch_buffer_size`
 /// behaviour) rather than rejecting the config entirely. The watch
@@ -143,7 +143,7 @@ fn deserialize_clamped_events_tail<'de, D>(deserializer: D) -> Result<Duration, 
 where
     D: serde::Deserializer<'de>,
 {
-    let raw: Duration = humantime_serde::deserialize(deserializer)?;
+    let raw: Duration = crate::duration::deserialize(deserializer)?;
     let min = Duration::from_millis(100);
     let max = Duration::from_secs(60);
     let clamped = raw.clamp(min, max);
@@ -243,7 +243,7 @@ mod tests {
     }
 
     #[test]
-    fn parameter_context_bindings_parses_humantime() {
+    fn parameter_context_bindings_parses_duration() {
         let toml_str = r#"
             parameter_context_bindings = "1m"
         "#;
@@ -284,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn events_tail_parses_humantime() {
+    fn events_tail_parses_duration() {
         let toml_str = r#"events_tail = "750ms""#;
         let cfg: ClusterPollingConfig = toml::from_str(toml_str).unwrap();
         assert_eq!(cfg.events_tail, Duration::from_millis(750));
@@ -311,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn reporting_tasks_parses_from_humantime() {
+    fn reporting_tasks_parses_duration() {
         let toml = r#"
             reporting_tasks = "1m"
         "#;

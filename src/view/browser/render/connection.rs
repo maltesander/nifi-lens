@@ -103,7 +103,7 @@ fn render_endpoints_panel(
     // and give endpoints content (fill gauge + table + relations)
     // everything else. Mirrors the natural-width approach
     // `render_identity_panel_with_sparkline` uses for processor / PG
-    // identity panels — the previous 50/50 split crushed the NAME
+    // identity panels. The previous 50/50 split crushed the NAME
     // column on narrow terminals (visible as `GenerateFlowF` truncating
     // into the sparkline).
     //

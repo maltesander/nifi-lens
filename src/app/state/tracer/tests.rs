@@ -6,7 +6,6 @@ use crate::view::tracer::state::{self as ts, ContentPane, EventDetail, LineageVi
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::time::SystemTime;
 
-// Note: 'i'/'o' are no longer bound in Lineage mode (use ←/→ tab cycling instead).
 // The old tests that verified 'i'/'o' banner behavior have been removed.
 // `io_letters_no_longer_bound` verifies they are true no-ops.
 
@@ -20,6 +19,7 @@ fn tracer_lineage_row_nav_uses_arrows_only_no_jk() {
     s.current_tab = ViewId::Tracer;
     let make_summary = |id: i64| ProvenanceEventSummary {
         event_id: id,
+        cluster_node_id: None,
         event_time_iso: "2026-01-01T00:00:00Z".to_string(),
         event_type: "CREATE".to_string(),
         component_id: "comp-1".to_string(),
@@ -84,73 +84,6 @@ fn tracer_lineage_row_nav_uses_arrows_only_no_jk() {
     assert!(sel < before, "Up still works");
 }
 
-#[test]
-fn tracer_latest_events_row_nav_uses_arrows_only_no_jk() {
-    use crate::client::LatestEventsSnapshot;
-    use crate::client::tracer::ProvenanceEventSummary;
-    use crate::view::tracer::state::LatestEventsView;
-
-    let mut s = fresh_state();
-    let c = tiny_config();
-    s.current_tab = ViewId::Tracer;
-    let make_summary = |id: i64| ProvenanceEventSummary {
-        event_id: id,
-        event_time_iso: "2026-01-01T00:00:00Z".to_string(),
-        event_type: "CREATE".to_string(),
-        component_id: "comp-1".to_string(),
-        component_name: "Gen".to_string(),
-        component_type: "GenerateFlowFile".to_string(),
-        group_id: crate::client::ROOT_GROUP_ID.to_string(),
-        flow_file_uuid: "ff-1".to_string(),
-        relationship: None,
-        details: None,
-    };
-    let snap = LatestEventsSnapshot {
-        component_id: "comp-1".to_string(),
-        component_label: "Gen".to_string(),
-        events: vec![make_summary(1), make_summary(2)],
-        fetched_at: SystemTime::now(),
-    };
-    s.tracer.mode = TracerMode::LatestEvents(LatestEventsView::from_snapshot(snap));
-
-    // j is a no-op.
-    update(&mut s, key(KeyCode::Char('j'), KeyModifiers::NONE), &c);
-    let sel = if let TracerMode::LatestEvents(ref v) = s.tracer.mode {
-        v.selected
-    } else {
-        panic!("expected LatestEvents mode")
-    };
-    assert_eq!(sel, 0, "j dropped");
-
-    // Down moves selection forward.
-    update(&mut s, key(KeyCode::Down, KeyModifiers::NONE), &c);
-    let sel = if let TracerMode::LatestEvents(ref v) = s.tracer.mode {
-        v.selected
-    } else {
-        panic!("expected LatestEvents mode")
-    };
-    assert!(sel > 0, "Down still works");
-
-    let before = sel;
-    // k is a no-op.
-    update(&mut s, key(KeyCode::Char('k'), KeyModifiers::NONE), &c);
-    let sel = if let TracerMode::LatestEvents(ref v) = s.tracer.mode {
-        v.selected
-    } else {
-        panic!("expected LatestEvents mode")
-    };
-    assert_eq!(sel, before, "k dropped");
-
-    // Up moves selection back.
-    update(&mut s, key(KeyCode::Up, KeyModifiers::NONE), &c);
-    let sel = if let TracerMode::LatestEvents(ref v) = s.tracer.mode {
-        v.selected
-    } else {
-        panic!("expected LatestEvents mode")
-    };
-    assert!(sel < before, "Up still works");
-}
-
 // ── Helpers ───────────────────────────────────────────────────────────────
 
 /// Seeds a Lineage state with a loaded event detail that has BOTH input
@@ -161,6 +94,7 @@ fn seed_tracer_with_loaded_detail(s: &mut crate::app::state::AppState) {
 
     let summary = ProvenanceEventSummary {
         event_id: 99,
+        cluster_node_id: None,
         event_time_iso: "2026-01-01T00:00:00Z".to_string(),
         event_type: "CONTENT_MODIFIED".to_string(),
         component_id: "comp-99".to_string(),
@@ -207,6 +141,7 @@ fn seed_tracer_with_output_only(s: &mut crate::app::state::AppState) {
 
     let summary = ProvenanceEventSummary {
         event_id: 88,
+        cluster_node_id: None,
         event_time_iso: "2026-01-01T00:00:00Z".to_string(),
         event_type: "CREATE".to_string(),
         component_id: "comp-88".to_string(),
@@ -366,7 +301,7 @@ fn io_letters_no_longer_bound() {
         v.active_detail_tab = ts::DetailTab::Attributes;
     }
 
-    // 'i' should not switch to Input tab — only Left/Right does that.
+    // 'i' should not switch to Input tab, only Left/Right does that.
     update(&mut s, key(KeyCode::Char('i'), KeyModifiers::NONE), &c);
     let tab = if let TracerMode::Lineage(ref v) = s.tracer.mode {
         v.active_detail_tab
@@ -376,7 +311,7 @@ fn io_letters_no_longer_bound() {
     assert_eq!(
         tab,
         ts::DetailTab::Attributes,
-        "'i' must not switch to Input — use Left/Right"
+        "'i' must not switch to Input. Use Left/Right"
     );
 }
 
@@ -702,6 +637,7 @@ fn build_pending_save_returns_event_id_and_side() {
     if let TracerMode::Lineage(ref mut v) = s.tracer.mode {
         let summary = crate::client::tracer::ProvenanceEventSummary {
             event_id: 77,
+            cluster_node_id: None,
             event_time_iso: "2026-01-01T00:00:00Z".to_string(),
             event_type: "CREATE".to_string(),
             component_id: "comp-77".to_string(),
@@ -744,6 +680,7 @@ fn build_pending_save_returns_event_id_and_side() {
             path: p,
             event_id,
             side,
+            ..
         }) => {
             assert_eq!(p, path);
             assert_eq!(event_id, 77);
@@ -765,6 +702,7 @@ fn collect_hints_save_label_shows_full_size_when_content_truncated() {
     let total_output_bytes: u64 = 512 * crate::bytes::MIB;
     let summary = ProvenanceEventSummary {
         event_id: 42,
+        cluster_node_id: None,
         event_time_iso: "2026-01-01T00:00:00Z".to_string(),
         event_type: "CONTENT_MODIFIED".to_string(),
         component_id: "comp-42".to_string(),
@@ -838,6 +776,7 @@ fn state_with_open_modal() -> crate::app::state::AppState {
     let text = "row\n".repeat(100);
     let modal = ContentModalState {
         event_id: 1,
+        cluster_node_id: None,
         header: ContentModalHeader {
             event_type: "DROP".into(),
             event_timestamp_iso: "".into(),
@@ -864,8 +803,7 @@ fn state_with_open_modal() -> crate::app::state::AppState {
             ceiling_hit: false,
             last_error: None,
             effective_ceiling: None,
-            in_flight_decode: false,
-            in_flight_pretty: false,
+            ..SideBuffer::default()
         },
         output: SideBuffer::default(),
         diff_cache: None,
@@ -995,6 +933,7 @@ fn state_with_searchable_modal(body: &str) -> crate::app::state::AppState {
     let text = body.to_owned();
     let modal = ContentModalState {
         event_id: 2,
+        cluster_node_id: None,
         header: ContentModalHeader {
             event_type: "CONTENT_MODIFIED".into(),
             event_timestamp_iso: "".into(),
@@ -1021,8 +960,7 @@ fn state_with_searchable_modal(body: &str) -> crate::app::state::AppState {
             ceiling_hit: false,
             last_error: None,
             effective_ceiling: None,
-            in_flight_decode: false,
-            in_flight_pretty: false,
+            ..SideBuffer::default()
         },
         output: SideBuffer::default(),
         diff_cache: None,
@@ -1140,6 +1078,7 @@ fn modal_search_next_scrolls_offset_into_viewport() {
     let text = "row\n".repeat(100);
     let modal = ContentModalState {
         event_id: 3,
+        cluster_node_id: None,
         header: ContentModalHeader {
             event_type: "DROP".into(),
             event_timestamp_iso: "".into(),
@@ -1166,8 +1105,7 @@ fn modal_search_next_scrolls_offset_into_viewport() {
             ceiling_hit: false,
             last_error: None,
             effective_ceiling: None,
-            in_flight_decode: false,
-            in_flight_pretty: false,
+            ..SideBuffer::default()
         },
         output: SideBuffer::default(),
         diff_cache: None,
@@ -1198,6 +1136,7 @@ fn modal_search_next_scrolls_offset_into_viewport() {
                 },
             ],
             current: Some(0),
+            ..Default::default()
         }),
     };
     s.tracer.content_modal = Some(modal);
@@ -1220,7 +1159,7 @@ fn modal_search_next_scrolls_offset_into_viewport() {
 }
 
 // ---------------------------------------------------------------------------
-// TracerVerb::Watch — `w` cross-link to Events watch sub-mode (Task 21)
+// TracerVerb::Watch: `w` cross-link to Events watch sub-mode
 // ---------------------------------------------------------------------------
 
 /// Seeds a Lineage state with a single event whose `component_id` is
@@ -1232,6 +1171,7 @@ fn seed_tracer_event_with_component(s: &mut crate::app::state::AppState, compone
 
     let summary = ProvenanceEventSummary {
         event_id: 7,
+        cluster_node_id: None,
         event_time_iso: "2026-01-01T00:00:00Z".to_string(),
         event_type: "ATTRIBUTES_MODIFIED".to_string(),
         component_id: component_id.to_string(),
@@ -1287,12 +1227,12 @@ fn tracer_w_with_no_event_selected_returns_no_intent() {
 
     let mut s = fresh_state();
     s.current_tab = ViewId::Tracer;
-    // Mode stays at Entry (default) — no Lineage, no LatestEvents.
+    // Mode stays at Entry (default), no Lineage.
     let result = super::TracerHandler::handle_verb(&mut s, ViewVerb::Tracer(TracerVerb::Watch))
         .expect("handled");
     assert!(
         result.intent.is_none(),
-        "Watch with no Lineage/LatestEvents must not emit an intent",
+        "Watch with no Lineage must not emit an intent",
     );
 }
 
@@ -1310,4 +1250,206 @@ fn tracer_w_on_event_with_empty_component_returns_no_intent() {
         result.intent.is_none(),
         "Watch on an event with empty component_id must not emit an intent",
     );
+}
+
+#[test]
+fn control_chords_are_not_typed_into_the_content_search() {
+    use crate::view::tracer::state::ContentModalState;
+    use crate::widget::search::SearchState;
+    let mut s = fresh_state();
+    let c = tiny_config();
+    s.current_tab = ViewId::Tracer;
+    s.tracer.content_modal = Some(ContentModalState {
+        search: Some(SearchState {
+            input_active: true,
+            ..Default::default()
+        }),
+        ..text_modal("row\n")
+    });
+    update(&mut s, key(KeyCode::Char('c'), KeyModifiers::CONTROL), &c);
+    let modal = s.tracer.content_modal.as_ref().unwrap();
+    assert_eq!(modal.search.as_ref().unwrap().query, "");
+    assert!(s.should_quit, "Ctrl+C must quit from the search input");
+}
+
+/// Content modal showing `text` as the input side.
+fn text_modal(text: &str) -> crate::view::tracer::state::ContentModalState {
+    use crate::view::tracer::state::{
+        ContentModalHeader, ContentModalState, ContentModalTab, Diffable, SideBuffer,
+    };
+    ContentModalState {
+        event_id: 3,
+        cluster_node_id: None,
+        header: ContentModalHeader {
+            event_type: "DROP".into(),
+            event_timestamp_iso: String::new(),
+            component_name: "x".into(),
+            pg_path: "pg".into(),
+            input_size: None,
+            output_size: None,
+            input_mime: None,
+            output_mime: None,
+            input_available: true,
+            output_available: false,
+        },
+        active_tab: ContentModalTab::Input,
+        last_nondiff_tab: ContentModalTab::Input,
+        diffable: Diffable::Pending,
+        input: SideBuffer {
+            loaded: text.as_bytes().to_vec(),
+            decoded: crate::client::tracer::ContentRender::Text {
+                text: text.into(),
+                pretty_printed: false,
+            },
+            fully_loaded: true,
+            ..Default::default()
+        },
+        output: SideBuffer::default(),
+        diff_cache: None,
+        diff_generation: 0,
+        diff_inflight_gen: None,
+        scroll: Default::default(),
+        search: None,
+    }
+}
+
+mod content_pipeline {
+    use super::*;
+    use crate::app::state::PendingIntent;
+    use crate::client::ContentSide;
+    use crate::client::tracer::ContentRender;
+    use crate::event::{AppEvent, TracerPayload, ViewPayload};
+    use crate::view::tracer::state::{ContentModalTab, open_content_modal};
+
+    fn open_on_diff() -> crate::app::state::AppState {
+        let mut s = fresh_state();
+        s.current_tab = ViewId::Tracer;
+        let mut detail = crate::view::tracer::modal_state::tests::stub_event_detail();
+        detail.input_available = true;
+        detail.output_available = true;
+        detail.attributes.clear();
+        let cfg = s.tracer_config.ceiling.clone();
+        open_content_modal(&mut s.tracer, &detail, ContentModalTab::Diff, &cfg);
+        s
+    }
+
+    fn send(
+        s: &mut crate::app::state::AppState,
+        payload: TracerPayload,
+    ) -> (Option<PendingIntent>, bool) {
+        let r = update(
+            s,
+            AppEvent::Data(ViewPayload::Tracer(payload)),
+            &tiny_config(),
+        );
+        (
+            r.intent,
+            matches!(
+                r.tracer_diff_followup,
+                Some(PendingIntent::ComputeDiffCache { .. })
+            ),
+        )
+    }
+
+    fn chunk(s: &crate::app::state::AppState, side: ContentSide, bytes: &[u8]) -> TracerPayload {
+        TracerPayload::ModalChunk {
+            event_id: s.tracer.content_modal.as_ref().unwrap().event_id,
+            side,
+            offset: 0,
+            bytes: bytes.to_vec(),
+            eof: true,
+            requested_len: 1024,
+        }
+    }
+
+    #[test]
+    fn no_diff_is_requested_while_a_pretty_print_is_pending() {
+        let mut s = open_on_diff();
+        let event_id = s.tracer.content_modal.as_ref().unwrap().event_id;
+        let p = chunk(&s, ContentSide::Input, br#"{"a":1}"#);
+        let (intent, diff) = send(&mut s, p);
+        assert!(matches!(
+            intent,
+            Some(PendingIntent::PrettyPrintJson { .. })
+        ));
+        assert!(!diff);
+        let p = chunk(&s, ContentSide::Output, br#"{"a":2}"#);
+        let (intent, diff) = send(&mut s, p);
+        assert!(matches!(
+            intent,
+            Some(PendingIntent::PrettyPrintJson { .. })
+        ));
+        assert!(!diff, "both sides still wait for the pretty-print");
+
+        let pretty = |side, text: &str| TracerPayload::JsonPrettyPrinted {
+            event_id,
+            side,
+            pretty: Some(text.into()),
+        };
+        assert!(!send(&mut s, pretty(ContentSide::Input, "{\n  \"a\": 1\n}")).1);
+        assert!(send(&mut s, pretty(ContentSide::Output, "{\n  \"a\": 2\n}")).1);
+    }
+
+    #[test]
+    fn a_failed_pretty_print_still_leads_to_a_diff() {
+        let mut s = open_on_diff();
+        let event_id = s.tracer.content_modal.as_ref().unwrap().event_id;
+        for (side, body) in [
+            (ContentSide::Input, b"{\"a\":1}\n{\"a\":2}"),
+            (ContentSide::Output, b"{\"a\":1}\n{\"a\":3}"),
+        ] {
+            let p = chunk(&s, side, body);
+            assert!(!send(&mut s, p).1);
+        }
+        let failed = |side| TracerPayload::JsonPrettyPrinted {
+            event_id,
+            side,
+            pretty: None,
+        };
+        assert!(!send(&mut s, failed(ContentSide::Input)).1);
+        assert!(send(&mut s, failed(ContentSide::Output)).1);
+    }
+
+    #[test]
+    fn each_side_is_converted_once_per_open() {
+        let mut s = open_on_diff();
+        let event_id = s.tracer.content_modal.as_ref().unwrap().event_id;
+        // A second delivery of the same chunk happens when the modal is
+        // closed and opened again while the first fetch is still running.
+        let parquet = b"PAR1 not a real file";
+        let p = chunk(&s, ContentSide::Input, parquet);
+        assert!(matches!(
+            send(&mut s, p).0,
+            Some(PendingIntent::DecodeTabular { .. })
+        ));
+        send(
+            &mut s,
+            TracerPayload::ContentDecoded {
+                event_id,
+                side: ContentSide::Input,
+                render: ContentRender::Hex {
+                    first_4k: "50 41".into(),
+                },
+            },
+        );
+        let p = chunk(&s, ContentSide::Input, parquet);
+        assert!(send(&mut s, p).0.is_none());
+
+        let ndjson = b"{\"a\":1}\n{\"a\":2}";
+        let p = chunk(&s, ContentSide::Output, ndjson);
+        assert!(matches!(
+            send(&mut s, p).0,
+            Some(PendingIntent::PrettyPrintJson { .. })
+        ));
+        send(
+            &mut s,
+            TracerPayload::JsonPrettyPrinted {
+                event_id,
+                side: ContentSide::Output,
+                pretty: None,
+            },
+        );
+        let p = chunk(&s, ContentSide::Output, ndjson);
+        assert!(send(&mut s, p).0.is_none());
+    }
 }

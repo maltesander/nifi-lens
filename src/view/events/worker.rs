@@ -1,10 +1,10 @@
 //! Events tab worker: submits a provenance query and polls until done.
 //!
-//! Mirrors `src/view/tracer/worker.rs` — a one-shot submit → poll loop →
+//! Mirrors `src/view/tracer/worker.rs`. A one-shot submit → poll loop →
 //! best-effort server cleanup task spawned via
 //! [`crate::app::cleanup::spawn_cleanup`]. Also hosts
 //! [`spawn_watch`], the long-running tail worker driving the Watch
-//! sub-mode (Task 11 / 12).
+//! sub-mode.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -30,14 +30,16 @@ const POLL_TIMEOUT: Duration = Duration::from_secs(60);
 /// RAII guard for a server-side provenance query: when dropped, fires a
 /// best-effort `DELETE /provenance/{id}` via `app::cleanup::spawn_cleanup`. Owned by
 /// `spawn_query`'s async closure so cleanup happens whether the closure
-/// returns normally, encounters an error, or panics during poll.
+/// returns normally, encounters an error, or panics during poll. Holds the
+/// client that created the query, so the `DELETE` goes to the same cluster after
+/// a context switch.
 struct ProvenanceQueryGuard {
-    client: Arc<RwLock<NifiClient>>,
+    client: NifiClient,
     handle: ProvenanceQueryHandle,
 }
 
 impl ProvenanceQueryGuard {
-    fn new(client: Arc<RwLock<NifiClient>>, handle: ProvenanceQueryHandle) -> Self {
+    fn new(client: NifiClient, handle: ProvenanceQueryHandle) -> Self {
         Self { client, handle }
     }
 
@@ -52,8 +54,7 @@ impl Drop for ProvenanceQueryGuard {
         let client = self.client.clone();
         let handle = self.handle.clone();
         crate::app::cleanup::spawn_cleanup(async move {
-            let guard = client.read().await;
-            if let Err(err) = guard.delete_provenance_query(&handle).await {
+            if let Err(err) = client.delete_provenance_query(&handle).await {
                 tracing::warn!(
                     query_id = %handle.query_id,
                     error = %err,
@@ -82,26 +83,24 @@ pub fn spawn_query(
     query: ProvenanceQuery,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
+        let client = client.read().await.clone();
         // Submit. On error, no cleanup needed (no server-side query exists).
-        let handle = {
-            let guard = client.read().await;
-            match guard.submit_provenance_query(&query).await {
-                Ok(h) => h,
-                Err(err) => {
-                    let _ = tx
-                        .send(AppEvent::Data(ViewPayload::Events(
-                            EventsPayload::QueryFailed {
-                                query_id: None,
-                                error: err.to_string(),
-                            },
-                        )))
-                        .await;
-                    return;
-                }
+        let handle = match client.submit_provenance_query(&query).await {
+            Ok(h) => h,
+            Err(err) => {
+                let _ = tx
+                    .send(AppEvent::Data(ViewPayload::Events(
+                        EventsPayload::QueryFailed {
+                            query_id: None,
+                            error: err.to_string(),
+                        },
+                    )))
+                    .await;
+                return;
             }
         };
 
-        // Wrap in RAII guard — Drop fires DELETE on every exit path below.
+        // Wrap in RAII guard: Drop fires DELETE on every exit path below.
         let query_guard = ProvenanceQueryGuard::new(client.clone(), handle);
 
         // Announce the query id so the reducer can lock on matching it.
@@ -134,10 +133,7 @@ pub fn spawn_query(
 
             tokio::time::sleep(POLL_INTERVAL).await;
 
-            let poll_result = {
-                let guard = client.read().await;
-                guard.poll_provenance_query(query_guard.handle()).await
-            };
+            let poll_result = client.poll_provenance_query(query_guard.handle()).await;
             match poll_result {
                 Ok(ProvenancePollResult::Running { percent }) => {
                     if tx
@@ -186,26 +182,6 @@ pub fn spawn_query(
     })
 }
 
-/// Best-effort server-side cancellation. Spawns a fire-and-forget task
-/// that calls `DELETE /provenance/{id}` and drops any error. Used when
-/// the UI wants to cancel an in-flight query whose `JoinHandle` has
-/// already been aborted.
-pub fn spawn_cancel(
-    client: Arc<RwLock<NifiClient>>,
-    handle: ProvenanceQueryHandle,
-) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let guard = client.read().await;
-        if let Err(err) = guard.delete_provenance_query(&handle).await {
-            tracing::warn!(
-                query_id = %handle.query_id,
-                error = %err,
-                "events: background provenance cancel failed",
-            );
-        }
-    })
-}
-
 /// Exponential backoff for the watch worker's submit/poll retries:
 /// 5s → 10s → 30s → 60s, capped. `attempt` is 1-based; `0` is treated
 /// as `1` defensively.
@@ -218,7 +194,7 @@ fn retry_backoff(attempt: u32) -> Duration {
     }
 }
 
-/// Format a `SystemTime` as NiFi's `start_date` wire format —
+/// Format a `SystemTime` as NiFi's `start_date` wire format,
 /// `"MM/DD/YYYY HH:MM:SS UTC"`. NiFi 2.x rejects start/end dates
 /// without a named-zone suffix; the rest of the events code already
 /// emits this same shape (see `EventsState::build_query`).
@@ -231,11 +207,22 @@ fn format_nifi_start_date(t: SystemTime) -> Option<String> {
 
 /// Parse the event-time string NiFi puts on summary rows
 /// (`"MM/DD/YYYY HH:MM:SS.SSS UTC"`, also accepts ISO-8601 for safety)
-/// into a `SystemTime`. Returns `None` on any parse failure — callers
+/// into a `SystemTime`. Returns `None` on any parse failure. Callers
 /// fall back to `SystemTime::now()` so a parse miss does not stall
 /// cursor advancement.
 fn parse_nifi_event_time(s: &str) -> Option<SystemTime> {
     crate::timestamp::parse_nifi_timestamp(s).map(SystemTime::from)
+}
+
+/// Settings of the watch worker, from `[events]` and `[polling.cluster]`.
+#[derive(Debug, Clone, Copy)]
+pub struct WatchOptions {
+    /// Pause between two queries.
+    pub cadence: Duration,
+    /// Event details fetched at the same time.
+    pub detail_concurrency: usize,
+    /// Longest pause after a failure.
+    pub retry_max: Duration,
 }
 
 /// Spawn a tail-mode provenance watcher.
@@ -254,9 +241,10 @@ fn parse_nifi_event_time(s: &str) -> Option<SystemTime> {
 /// 6. Sleep `cadence`; loop.
 ///
 /// On submit/poll error: emit `WatchFailed` carrying the next
-/// backoff (5s → 10s → 30s → 60s, capped), sleep, and retry. RAII
+/// backoff (5s → 10s → 30s → 60s, at most
+/// `retry_max`), sleep, and retry. RAII
 /// guard fires `DELETE /provenance/{id}` on every exit path
-/// including `JoinHandle::abort()` — we reuse `ProvenanceQueryGuard`
+/// including `JoinHandle::abort()`. We reuse `ProvenanceQueryGuard`
 /// from `spawn_query`.
 pub fn spawn_watch(
     client: Arc<RwLock<NifiClient>>,
@@ -264,10 +252,10 @@ pub fn spawn_watch(
     narrow: ProvenanceQuery,
     predicate: Predicate,
     initial_cursor: Option<TailCursor>,
-    cadence: Duration,
-    detail_concurrency: usize,
+    options: WatchOptions,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
+        let client = client.read().await.clone();
         let mut cursor = initial_cursor;
         let mut ewma_per_sec: f32 = 0.0;
         let mut detail_fetch_errors: u64 = 0;
@@ -276,8 +264,8 @@ pub fn spawn_watch(
         tracing::info!(
             target: "nifi_lens::view::events::watch",
             predicate = %predicate.redacted(),
-            cadence_ms = cadence.as_millis() as u64,
-            detail_concurrency,
+            cadence_ms = options.cadence.as_millis() as u64,
+            detail_concurrency = options.detail_concurrency,
             "events: watch started",
         );
 
@@ -299,34 +287,30 @@ pub fn spawn_watch(
             let started = std::time::Instant::now();
 
             // ---------------- Submit ----------------
-            let handle = {
-                let guard = client.read().await;
-                match guard.submit_provenance_query(&iter_narrow).await {
-                    Ok(h) => h,
-                    Err(err) => {
-                        consecutive_failures = consecutive_failures.saturating_add(1);
-                        let backoff = retry_backoff(consecutive_failures);
-                        let _ = tx
-                            .send(AppEvent::Data(ViewPayload::Events(
-                                EventsPayload::WatchFailed {
-                                    error: err.to_string(),
-                                    retry_in_ms: backoff.as_millis() as u64,
-                                },
-                            )))
-                            .await;
-                        tracing::info!(
-                            target: "nifi_lens::view::events::watch",
-                            attempt = consecutive_failures,
-                            delay_ms = backoff.as_millis() as u64,
-                            error = %err,
-                            "events: watch submit failed; backing off",
-                        );
-                        tokio::time::sleep(backoff).await;
-                        continue;
-                    }
+            let handle = match client.submit_provenance_query(&iter_narrow).await {
+                Ok(h) => h,
+                Err(err) => {
+                    consecutive_failures = consecutive_failures.saturating_add(1);
+                    let backoff = retry_backoff(consecutive_failures).min(options.retry_max);
+                    let _ = tx
+                        .send(AppEvent::Data(ViewPayload::Events(
+                            EventsPayload::WatchFailed {
+                                error: err.to_string(),
+                                retry_in_ms: backoff.as_millis() as u64,
+                            },
+                        )))
+                        .await;
+                    tracing::info!(
+                        target: "nifi_lens::view::events::watch",
+                        attempt = consecutive_failures,
+                        delay_ms = backoff.as_millis() as u64,
+                        error = %err,
+                        "events: watch submit failed; backing off",
+                    );
+                    tokio::time::sleep(backoff).await;
+                    continue;
                 }
             };
-            consecutive_failures = 0;
             let query_guard = ProvenanceQueryGuard::new(client.clone(), handle.clone());
 
             // ---------------- Poll ----------------
@@ -336,10 +320,7 @@ pub fn spawn_watch(
                     break Err(format!("poll timeout after {}s", POLL_TIMEOUT.as_secs()));
                 }
                 tokio::time::sleep(POLL_INTERVAL).await;
-                let poll_result = {
-                    let guard = client.read().await;
-                    guard.poll_provenance_query(query_guard.handle()).await
-                };
+                let poll_result = client.poll_provenance_query(query_guard.handle()).await;
                 match poll_result {
                     Ok(ProvenancePollResult::Running { .. }) => continue,
                     Ok(ProvenancePollResult::Finished { events, .. }) => break Ok(events),
@@ -351,7 +332,7 @@ pub fn spawn_watch(
                 Ok(e) => e,
                 Err(error) => {
                     consecutive_failures = consecutive_failures.saturating_add(1);
-                    let backoff = retry_backoff(consecutive_failures);
+                    let backoff = retry_backoff(consecutive_failures).min(options.retry_max);
                     let _ = tx
                         .send(AppEvent::Data(ViewPayload::Events(
                             EventsPayload::WatchFailed {
@@ -367,29 +348,26 @@ pub fn spawn_watch(
                 }
             };
 
+            consecutive_failures = 0;
+
             // ---------------- Detail fan-out ----------------
             let scanned = events.len();
             let mut matched = 0usize;
-            let cluster_node_id = query_guard.handle().cluster_node_id.clone();
 
             let detail_stream = futures::stream::iter(events)
                 .map(|summary| {
                     let client = client.clone();
-                    let cluster_node_id = cluster_node_id.clone();
                     async move {
-                        let detail = {
-                            let guard = client.read().await;
-                            guard
-                                .fetch_provenance_event_detail(
-                                    summary.event_id,
-                                    cluster_node_id.as_deref(),
-                                )
-                                .await
-                        };
+                        let detail = client
+                            .get_provenance_event(
+                                summary.event_id,
+                                summary.cluster_node_id.as_deref(),
+                            )
+                            .await;
                         (summary, detail)
                     }
                 })
-                .buffer_unordered(detail_concurrency.max(1));
+                .buffer_unordered(options.detail_concurrency.max(1));
             tokio::pin!(detail_stream);
 
             while let Some((summary, detail_res)) = detail_stream.next().await {
@@ -400,23 +378,17 @@ pub fn spawn_watch(
                             let _ = tx
                                 .send(AppEvent::Data(ViewPayload::Events(
                                     EventsPayload::WatchMatch {
-                                        summary: detail.summary.clone(),
+                                        summary: Box::new(detail.summary.clone()),
                                         attrs: detail.attributes.clone(),
                                     },
                                 )))
                                 .await;
                         }
-                        let advance = cursor
-                            .map(|c| detail.summary.event_id > c.last_event_id)
-                            .unwrap_or(true);
-                        if advance {
-                            let last_event_time =
-                                parse_nifi_event_time(&detail.summary.event_time_iso)
-                                    .unwrap_or_else(SystemTime::now);
-                            cursor = Some(TailCursor {
-                                last_event_id: detail.summary.event_id,
-                                last_event_time,
-                            });
+                        let last_event_time = parse_nifi_event_time(&detail.summary.event_time_iso)
+                            .unwrap_or_else(SystemTime::now);
+                        // By time, because every node counts its own event ids.
+                        if cursor.is_none_or(|c| last_event_time > c.last_event_time) {
+                            cursor = Some(TailCursor { last_event_time });
                         }
                     }
                     Err(err) => {
@@ -436,11 +408,11 @@ pub fn spawn_watch(
             // EWMA tracks MATCHED events per second (i.e., events that
             // passed the predicate and made it into the rolling buffer).
             // Scanned-but-not-matched events don't count toward the
-            // headline rate — when the predicate is blocking everything,
+            // headline rate, when the predicate is blocking everything,
             // the user should see "0.0 ev/s" even if NiFi is producing
             // events as fast as ever.
             let inst = matched as f32 / elapsed_secs;
-            // EWMA with alpha=0.3 — same shape as Browser sparkline workers.
+            // EWMA with alpha=0.3, same shape as Browser sparkline workers.
             ewma_per_sec = 0.7 * ewma_per_sec + 0.3 * inst;
 
             let _ = tx
@@ -455,12 +427,20 @@ pub fn spawn_watch(
                 )))
                 .await;
 
+            if let Some(cursor) = cursor {
+                let _ = tx
+                    .send(AppEvent::Data(ViewPayload::Events(
+                        EventsPayload::WatchCursor(cursor),
+                    )))
+                    .await;
+            }
+
             // Guard drops here → DELETE fires before we sleep on the
             // next iteration's submit. (We don't keep the server-side
-            // query around between ticks — each iteration is a fresh
+            // query around between ticks, each iteration is a fresh
             // narrow window from the cursor forward.)
             drop(query_guard);
-            tokio::time::sleep(cadence).await;
+            tokio::time::sleep(options.cadence).await;
         }
     })
 }
@@ -478,7 +458,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     /// Build a `NifiClient` against the wiremock server with a stubbed
-    /// `/nifi-api/flow/about` so `detect_version` succeeds.
+    /// `/nifi-api/flow/about` so `server_version` succeeds.
     async fn test_client(server: &MockServer) -> Arc<RwLock<NifiClient>> {
         Mock::given(method("GET"))
             .and(path("/nifi-api/flow/about"))
@@ -489,14 +469,14 @@ mod tests {
             .await;
         let inner = nifi_rust_client::NifiClientBuilder::new(&server.uri())
             .expect("builder")
-            .build_dynamic()
-            .expect("dynamic");
-        inner.detect_version().await.expect("detect_version");
+            .build()
+            .expect("client");
+        inner.server_version().await.expect("server_version");
         let version = semver::Version::parse("2.6.0").expect("parse");
         Arc::new(RwLock::new(NifiClient::from_parts(inner, "test", version)))
     }
 
-    /// Test A — happy path: one event in the tail batch, detail fetch
+    /// Test A: happy path: one event in the tail batch, detail fetch
     /// succeeds, predicate matches → emit `WatchMatch` and `WatchTick`.
     #[tokio::test(flavor = "current_thread")]
     async fn spawn_watch_emits_match_and_tick_for_one_matching_event() {
@@ -578,8 +558,11 @@ mod tests {
             narrow,
             predicate,
             None,
-            Duration::from_millis(50),
-            4,
+            WatchOptions {
+                cadence: Duration::from_millis(50),
+                detail_concurrency: 4,
+                retry_max: Duration::from_secs(60),
+            },
         );
 
         let mut got_match = false;
@@ -605,12 +588,22 @@ mod tests {
                 break;
             }
         }
+        let next = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+        assert!(
+            matches!(
+                next,
+                Ok(Some(AppEvent::Data(ViewPayload::Events(
+                    EventsPayload::WatchCursor(c)
+                )))) if c.last_event_time > std::time::UNIX_EPOCH
+            ),
+            "the tick must be followed by the cursor"
+        );
         handle.abort();
         assert!(got_match, "expected at least one WatchMatch");
         assert!(got_tick, "expected at least one WatchTick");
     }
 
-    /// Test B — submit failure → `WatchFailed`, then on retry the
+    /// Test B: submit failure → `WatchFailed`, then on retry the
     /// second submit succeeds and the worker reaches a `WatchTick`.
     /// Runs in real time, which makes the test wait the full 5s
     /// backoff once. That is acceptable for one test (~6s wall-clock)
@@ -668,8 +661,11 @@ mod tests {
             },
             Predicate::default(),
             None,
-            Duration::from_millis(50),
-            4,
+            WatchOptions {
+                cadence: Duration::from_millis(50),
+                detail_concurrency: 4,
+                retry_max: Duration::from_secs(60),
+            },
         );
 
         let mut got_failed = false;
@@ -700,7 +696,7 @@ mod tests {
         assert!(got_tick, "expected WatchTick after recovery");
     }
 
-    /// Test C — abort fires `DELETE` through the RAII guard. We let
+    /// Test C: abort fires `DELETE` through the RAII client. We let
     /// the worker submit and start polling (the poll mock returns
     /// `finished=false` so the worker stays in the poll loop), then
     /// abort the `JoinHandle`. Drop on `ProvenanceQueryGuard` spawns
@@ -753,8 +749,11 @@ mod tests {
             },
             Predicate::default(),
             None,
-            Duration::from_millis(50),
-            4,
+            WatchOptions {
+                cadence: Duration::from_millis(50),
+                detail_concurrency: 4,
+                retry_max: Duration::from_secs(60),
+            },
         );
         // Let the worker submit + start polling.
         tokio::time::sleep(Duration::from_millis(900)).await;

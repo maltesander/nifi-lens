@@ -25,7 +25,7 @@ pub(crate) struct EventsHandler;
 impl ViewKeyHandler for EventsHandler {
     fn handle_verb(state: &mut AppState, verb: ViewVerb) -> Option<UpdateResult> {
         if state.events.exit_watch_pending {
-            // Modal is armed — suppress all verb dispatch. The
+            // The confirm modal is open: no verb is dispatched. The
             // text-input bypass routes y/N/Esc through
             // `handle_text_input::handle_exit_watch_confirm`.
             return Some(UpdateResult::default());
@@ -46,7 +46,7 @@ impl ViewKeyHandler for EventsHandler {
                 state.events.enter_filter_edit(field);
             }
             EventsVerb::NewQuery => {
-                // new_query() clears results and resets to Idle — no intent needed.
+                // new_query() clears results and resets to Idle, no intent needed.
                 // The user can press Enter (Descend) afterwards to actually run.
                 state.events.new_query();
             }
@@ -75,7 +75,6 @@ impl ViewKeyHandler for EventsHandler {
         Some(UpdateResult {
             redraw: true,
             intent: None,
-            tracer_followup: None,
             sparkline_followup: None,
             queue_listing_followup: None,
             tracer_diff_followup: None,
@@ -84,13 +83,13 @@ impl ViewKeyHandler for EventsHandler {
 
     fn handle_focus(state: &mut AppState, action: FocusAction) -> Option<UpdateResult> {
         if state.events.exit_watch_pending {
-            // Modal is armed — suppress focus dispatch as well. The
+            // The confirm modal is open: no focus action either. The
             // text-input bypass owns Esc → cancel; everything else is
             // swallowed.
             return Some(UpdateResult::default());
         }
         // If a field is being edited, Descend commits and Ascend cancels.
-        // This path is defensive — normally text-input bypass handles edits.
+        // This path is defensive, normally text-input bypass handles edits.
         if state.events.filter_edit.is_some() {
             return match action {
                 FocusAction::Descend => {
@@ -98,7 +97,6 @@ impl ViewKeyHandler for EventsHandler {
                     Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -109,7 +107,6 @@ impl ViewKeyHandler for EventsHandler {
                     Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -132,7 +129,6 @@ impl ViewKeyHandler for EventsHandler {
                     Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -143,7 +139,6 @@ impl ViewKeyHandler for EventsHandler {
                     Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -154,7 +149,6 @@ impl ViewKeyHandler for EventsHandler {
                     Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -171,7 +165,6 @@ impl ViewKeyHandler for EventsHandler {
                     Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -189,14 +182,12 @@ impl ViewKeyHandler for EventsHandler {
                     Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
                     })
                 }
-                // Descend on a row: no deeper structure — return None.
-                // Rule 1a applies: default_cross_link returns None, so nothing happens.
+                // Descend on a row: no deeper structure, return None.
                 FocusAction::Descend => None,
                 // Tab/Shift+Tab from row list returns to filter bar.
                 FocusAction::NextPane | FocusAction::PrevPane => {
@@ -204,7 +195,6 @@ impl ViewKeyHandler for EventsHandler {
                     Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -224,7 +214,6 @@ impl ViewKeyHandler for EventsHandler {
                 Some(UpdateResult {
                     redraw: true,
                     intent: None,
-                    tracer_followup: None,
                     sparkline_followup: None,
                     queue_listing_followup: None,
                     tracer_diff_followup: None,
@@ -232,7 +221,7 @@ impl ViewKeyHandler for EventsHandler {
             }
             FocusAction::Left | FocusAction::Right => None,
             FocusAction::Descend => {
-                // Enter on the filter bar submits a one-shot query — but
+                // Enter on the filter bar submits a one-shot query, but
                 // only when not in watch mode. Watch mode owns Enter via
                 // EventsWatchVerb::CommitPredicate (when predicate is
                 // focused, via text-input bypass) or as a no-op
@@ -244,8 +233,12 @@ impl ViewKeyHandler for EventsHandler {
                 }
             }
             FocusAction::Ascend => {
-                // Esc at filter bar: no-op.
-                None
+                // Esc leaves watch mode. In a one-shot query it does nothing.
+                state.events.watch()?;
+                if !state.events.request_exit_watch() {
+                    state.pending_events_watch_restart = true;
+                }
+                redraw()
             }
             // Tab from filter bar enters row-nav (selects first row).
             FocusAction::NextPane => {
@@ -253,7 +246,6 @@ impl ViewKeyHandler for EventsHandler {
                 Some(UpdateResult {
                     redraw: true,
                     intent: None,
-                    tracer_followup: None,
                     sparkline_followup: None,
                     queue_listing_followup: None,
                     tracer_diff_followup: None,
@@ -288,7 +280,7 @@ impl ViewKeyHandler for EventsHandler {
     }
 
     fn handle_text_input(state: &mut AppState, key: KeyEvent) -> Option<UpdateResult> {
-        if !matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) {
+        if !super::is_text_key(key) {
             return None;
         }
         // The exit-watch confirm modal shadows every other key handler
@@ -311,11 +303,20 @@ fn redraw() -> Option<UpdateResult> {
     Some(UpdateResult {
         redraw: true,
         intent: None,
-        tracer_followup: None,
         sparkline_followup: None,
         queue_listing_followup: None,
         tracer_diff_followup: None,
     })
+}
+
+/// Ask the app loop to restart the watch worker with a new predicate. The
+/// cursor is dropped, so events that the old predicate rejected are looked at
+/// again.
+fn restart_watch_from_the_start(state: &mut AppState) {
+    if let Some(w) = state.events.watch_mut() {
+        w.cursor = None;
+    }
+    state.pending_events_watch_restart = true;
 }
 
 fn submit_query(state: &mut AppState) -> Option<UpdateResult> {
@@ -332,7 +333,6 @@ fn submit_query(state: &mut AppState) -> Option<UpdateResult> {
     Some(UpdateResult {
         redraw: true,
         intent: Some(PendingIntent::RunProvenanceQuery { query }),
-        tracer_followup: None,
         sparkline_followup: None,
         queue_listing_followup: None,
         tracer_diff_followup: None,
@@ -353,29 +353,25 @@ fn handle_filter_edit(state: &mut AppState, key: KeyEvent) -> Option<UpdateResul
             state.events.pop_filter_char();
             redraw()
         }
-        KeyCode::Char('v') if key.modifiers == KeyModifiers::NONE => {
-            match state.get_from_clipboard() {
-                Ok(text) => {
-                    for ch in text.chars() {
-                        state.events.push_filter_char(ch);
-                    }
-                }
-                Err(err) => {
-                    state.post_warning(format!("clipboard paste: {err}"));
-                }
-            }
+        KeyCode::Char('v') if key.modifiers == KeyModifiers::CONTROL => {
+            super::paste_into(state, |s, ch| s.events.push_filter_char(ch));
             redraw()
         }
-        KeyCode::Char('x') if key.modifiers == KeyModifiers::NONE => {
+        KeyCode::Char('x') if key.modifiers == KeyModifiers::CONTROL => {
             let text = state
                 .events
                 .current_filter_value()
                 .unwrap_or_default()
                 .to_owned();
-            if !text.is_empty() {
-                let _ = state.copy_to_clipboard(text);
+            if super::cut_to_clipboard(state, text) {
+                while state
+                    .events
+                    .current_filter_value()
+                    .is_some_and(|v| !v.is_empty())
+                {
+                    state.events.pop_filter_char();
+                }
             }
-            state.events.cancel_filter_edit();
             redraw()
         }
         KeyCode::Char(ch) => {
@@ -400,10 +396,7 @@ fn handle_predicate_edit(state: &mut AppState, key: KeyEvent) -> Option<UpdateRe
             match state.events.commit_predicate() {
                 Ok(()) => {
                     state.events.unfocus_predicate();
-                    // The worker was spawned with a clone of the
-                    // previous predicate; signal a restart so the
-                    // new predicate actually takes effect.
-                    state.pending_events_watch_restart = true;
+                    restart_watch_from_the_start(state);
                 }
                 Err(_e) => {
                     // Parse error stays sticky on `WatchSession.last_parse_error`
@@ -418,29 +411,21 @@ fn handle_predicate_edit(state: &mut AppState, key: KeyEvent) -> Option<UpdateRe
             state.events.pop_predicate_char();
             redraw()
         }
-        KeyCode::Char('v') if key.modifiers == KeyModifiers::NONE => {
-            match state.get_from_clipboard() {
-                Ok(text) => {
-                    for ch in text.chars() {
-                        state.events.push_predicate_char(ch);
-                    }
-                }
-                Err(err) => {
-                    state.post_warning(format!("clipboard paste: {err}"));
-                }
-            }
+        KeyCode::Char('v') if key.modifiers == KeyModifiers::CONTROL => {
+            super::paste_into(state, |s, ch| s.events.push_predicate_char(ch));
             redraw()
         }
-        KeyCode::Char('x') if key.modifiers == KeyModifiers::NONE => {
+        KeyCode::Char('x') if key.modifiers == KeyModifiers::CONTROL => {
             let text = state
                 .events
                 .watch()
                 .map(|w| w.predicate_input.clone())
                 .unwrap_or_default();
-            if !text.is_empty() {
-                let _ = state.copy_to_clipboard(text);
+            if super::cut_to_clipboard(state, text)
+                && let Some(w) = state.events.watch_mut()
+            {
+                w.predicate_input.clear();
             }
-            state.events.unfocus_predicate();
             redraw()
         }
         KeyCode::Char(ch) => {
@@ -459,6 +444,8 @@ fn handle_exit_watch_confirm(state: &mut AppState, key: KeyEvent) -> Option<Upda
     match key.code {
         KeyCode::Char('y') | KeyCode::Char('Y') => {
             state.events.confirm_exit_watch();
+            // Without a session the restart only stops the worker.
+            state.pending_events_watch_restart = true;
             redraw()
         }
         KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
@@ -474,12 +461,6 @@ fn handle_exit_watch_confirm(state: &mut AppState, key: KeyEvent) -> Option<Upda
 /// watch sub-mode).
 fn handle_watch_verb(state: &mut AppState, verb: EventsWatchVerb) -> Option<UpdateResult> {
     use crate::view::events::state::{WatchSession, WatchStatus};
-    /// Default rolling-buffer cap when transitioning from one-shot to
-    /// watch mode in-tab. Matches `[events] watch_buffer_size`'s
-    /// default (Task 22) — the config knob isn't reachable from the
-    /// `ViewKeyHandler::handle_verb` signature, so we use the default
-    /// here. Cross-link entry (`new_for_component`) honors the config.
-    const DEFAULT_TRANSITION_BUFFER_CAP: usize = 2000;
     match verb {
         EventsWatchVerb::EditPredicate => {
             // First press of `w` on Events in one-shot mode:
@@ -489,23 +470,19 @@ fn handle_watch_verb(state: &mut AppState, verb: EventsWatchVerb) -> Option<Upda
             // based on `can_start`.
             if state.events.watch().is_none() {
                 let narrow = state.events.build_query();
-                let session = WatchSession::from_query(narrow, DEFAULT_TRANSITION_BUFFER_CAP);
+                let session =
+                    WatchSession::from_query(narrow, state.events_config.watch_buffer_size);
                 state.events.enter_watch_mode(session);
             }
             state.events.focus_predicate();
         }
         EventsWatchVerb::CommitPredicate => {
-            // Reachable only when predicate input is focused; text-input
-            // bypass already routes Enter via `handle_predicate_edit`.
-            // Keep this arm so the verb table is exhaustive — the
-            // `is_text_input_focused` short-circuit in the dispatcher
-            // means we should never actually take this path, but being
-            // defensive costs nothing.
+            // Normally `handle_predicate_edit` takes this key first.
             if state.events.predicate_input_focused() {
                 match state.events.commit_predicate() {
                     Ok(()) => {
                         state.events.unfocus_predicate();
-                        state.pending_events_watch_restart = true;
+                        restart_watch_from_the_start(state);
                     }
                     Err(_e) => {
                         // Sticky error rendered by widget::watch_strip.
@@ -514,18 +491,21 @@ fn handle_watch_verb(state: &mut AppState, verb: EventsWatchVerb) -> Option<Upda
             }
         }
         EventsWatchVerb::UnfocusPredicate => {
-            // Same defense-in-depth: text-input bypass owns Esc when
-            // predicate is focused. When unfocused, FocusAction::Ascend
-            // wins before this verb is reached.
+            // Normally `handle_predicate_edit` takes this key first.
             state.events.unfocus_predicate();
         }
         EventsWatchVerb::Pause => {
             if let Some(w) = state.events.watch_mut() {
                 w.status = match &w.status {
-                    WatchStatus::Tailing | WatchStatus::Waiting => WatchStatus::Paused,
+                    WatchStatus::Tailing | WatchStatus::Waiting | WatchStatus::Failed { .. } => {
+                        WatchStatus::Paused
+                    }
                     WatchStatus::Paused => WatchStatus::Waiting,
-                    other => other.clone(),
+                    WatchStatus::NarrowRequired => WatchStatus::NarrowRequired,
                 };
+                // The app loop stops the worker of a paused watch and starts
+                // one for a resumed watch.
+                state.pending_events_watch_restart = true;
             }
         }
         EventsWatchVerb::ClearBuffer => {
@@ -533,26 +513,10 @@ fn handle_watch_verb(state: &mut AppState, verb: EventsWatchVerb) -> Option<Upda
                 w.buffer.clear();
                 w.stats.trimmed_total = 0;
             }
-            // Drop any stale row selection — buffer indices are gone.
+            // Drop any stale row selection, buffer indices are gone.
             state.events.selected_row = None;
         }
-        EventsWatchVerb::Common(common) => {
-            // Refresh / Copy / OpenSearch / SearchNext / SearchPrev /
-            // Close are not bound at the watch-strip top level until
-            // Tasks 17/18/19 wire the watch-strip widget and exit-confirm
-            // modal. Match exhaustively so adding a new CommonVerb later
-            // doesn't silently dispatch into a no-op.
-            match common {
-                CommonVerb::Refresh
-                | CommonVerb::Copy
-                | CommonVerb::OpenSearch
-                | CommonVerb::SearchNext
-                | CommonVerb::SearchPrev
-                | CommonVerb::Close => {
-                    tracing::debug!(verb = ?common, "watch CommonVerb wired in Task 17/18/19");
-                }
-            }
-        }
+        EventsWatchVerb::Common(_) => {}
     }
     redraw()
 }
@@ -571,6 +535,7 @@ mod tests {
     fn make_event(id: i64) -> ProvenanceEventSummary {
         ProvenanceEventSummary {
             event_id: id,
+            cluster_node_id: None,
             event_time_iso: "2026-04-13T10:00:00Z".into(),
             event_type: "DROP".into(),
             component_id: "p".into(),
@@ -727,6 +692,7 @@ mod tests {
         s.current_tab = ViewId::Events;
         let e = ProvenanceEventSummary {
             event_id: 1,
+            cluster_node_id: None,
             event_time_iso: "2026-04-13T10:00:00Z".into(),
             event_type: "DROP".into(),
             component_id: "p".into(),
@@ -875,6 +841,7 @@ mod tests {
         s.current_tab = ViewId::Events;
         let e = ProvenanceEventSummary {
             event_id: 1,
+            cluster_node_id: None,
             event_time_iso: "2026-04-13T10:00:00Z".into(),
             event_type: "DROP".into(),
             component_id: "p".into(),
@@ -936,6 +903,7 @@ mod tests {
         s.current_tab = ViewId::Events;
         let e = ProvenanceEventSummary {
             event_id: 1,
+            cluster_node_id: None,
             event_time_iso: "2026-04-13T10:00:00Z".into(),
             event_type: "DROP".into(),
             component_id: "proc-42".into(),
@@ -1009,7 +977,7 @@ mod tests {
         use crate::input::FocusAction;
         let mut s = fresh_state();
         s.current_tab = ViewId::Events;
-        // No field edit, no row selected — filter bar root.
+        // No field edit, no row selected, filter bar root.
         assert!(s.events.filter_edit.is_none());
         assert!(s.events.selected_row.is_none());
 
@@ -1096,24 +1064,17 @@ mod tests {
     }
 
     #[test]
-    fn w_on_oneshot_events_with_empty_filters_enters_narrow_required() {
-        use crate::view::events::state::{EventsMode, WatchStatus};
+    fn w_with_default_filters_starts_waiting() {
+        // The default "last 15m" window is narrow enough to poll.
+        use crate::view::events::state::WatchStatus;
         let mut s = fresh_state();
         let c = tiny_config();
         s.current_tab = ViewId::Events;
 
         update(&mut s, key(KeyCode::Char('w'), KeyModifiers::NONE), &c);
 
-        assert!(matches!(s.events.mode, EventsMode::Watch(_)));
         let watch = s.events.watch().expect("watch mode active");
-        // Default `time = "last 15m"` produces a non-blank start_time_iso
-        // in build_query, which can_start accepts. So the transition
-        // path lands on Waiting, not NarrowRequired, even with no
-        // explicit component/uuid/types. This locks that behavior in.
-        assert!(matches!(
-            watch.status,
-            WatchStatus::Waiting | WatchStatus::NarrowRequired
-        ));
+        assert!(matches!(watch.status, WatchStatus::Waiting));
         assert!(s.events.predicate_input_focused());
     }
 
@@ -1136,7 +1097,7 @@ mod tests {
             "flag should still be false before Enter"
         );
 
-        // Press Enter — commit succeeds, flag should fire so the
+        // Press Enter: the commit succeeds and sets the flag so the
         // main loop respawns the worker with the new predicate.
         update(&mut s, key(KeyCode::Enter, KeyModifiers::NONE), &c);
 
@@ -1191,5 +1152,110 @@ mod tests {
         // Status was Waiting after new_for_component; the second `w`
         // shouldn't have replaced the session.
         assert!(matches!(watch.status, WatchStatus::Waiting));
+    }
+
+    #[test]
+    fn w_uses_the_configured_buffer_size() {
+        let mut c = tiny_config();
+        c.events.watch_buffer_size = 123;
+        let mut s = crate::app::state::AppState::new(
+            "dev".into(),
+            semver::Version::new(2, 9, 0),
+            &c,
+            "https://nifi.test:8443".into(),
+        );
+        s.current_tab = ViewId::Events;
+        update(&mut s, key(KeyCode::Char('w'), KeyModifiers::NONE), &c);
+        assert_eq!(s.events.watch().unwrap().buffer_cap, 123);
+    }
+
+    #[test]
+    fn p_asks_the_app_loop_to_stop_and_restart_the_watch_worker() {
+        use crate::view::events::state::{WatchSession, WatchStatus};
+        let mut s = fresh_state();
+        let c = tiny_config();
+        s.current_tab = ViewId::Events;
+        s.events
+            .enter_watch_mode(WatchSession::new_for_component("xyz".into(), &c));
+
+        update(&mut s, key(KeyCode::Char('p'), KeyModifiers::NONE), &c);
+        assert!(matches!(
+            s.events.watch().unwrap().status,
+            WatchStatus::Paused
+        ));
+        assert!(s.pending_events_watch_restart, "pause must stop the worker");
+
+        s.pending_events_watch_restart = false;
+        update(&mut s, key(KeyCode::Char('p'), KeyModifiers::NONE), &c);
+        assert!(matches!(
+            s.events.watch().unwrap().status,
+            WatchStatus::Waiting
+        ));
+        assert!(s.pending_events_watch_restart, "resume must start it again");
+    }
+
+    #[test]
+    fn a_new_predicate_scans_the_window_again() {
+        use crate::view::events::state::{TailCursor, WatchSession};
+        let mut s = fresh_state();
+        let c = tiny_config();
+        s.current_tab = ViewId::Events;
+        s.events
+            .enter_watch_mode(WatchSession::new_for_component("xyz".into(), &c));
+        s.events.watch_mut().unwrap().cursor = Some(TailCursor {
+            last_event_time: SystemTime::now(),
+        });
+        s.events.focus_predicate();
+        for ch in "a = b".chars() {
+            update(&mut s, key(KeyCode::Char(ch), KeyModifiers::NONE), &c);
+        }
+        update(&mut s, key(KeyCode::Enter, KeyModifiers::NONE), &c);
+        assert!(s.events.watch().unwrap().cursor.is_none());
+    }
+
+    fn watching_with_one_match() -> crate::app::state::AppState {
+        use crate::view::events::state::{MatchedEvent, WatchSession};
+        let mut s = fresh_state();
+        s.current_tab = ViewId::Events;
+        let mut session = WatchSession::new_for_component("xyz".into(), &tiny_config());
+        session.buffer.push_back(MatchedEvent {
+            summary: make_event(1),
+            attrs: vec![],
+        });
+        s.events.enter_watch_mode(session);
+        s
+    }
+
+    #[test]
+    fn esc_in_watch_mode_asks_before_discarding_matches() {
+        let mut s = watching_with_one_match();
+        let c = tiny_config();
+        update(&mut s, key(KeyCode::Esc, KeyModifiers::NONE), &c);
+        assert!(s.events.exit_watch_pending);
+        assert!(!s.pending_events_watch_restart);
+
+        update(&mut s, key(KeyCode::Char('n'), KeyModifiers::NONE), &c);
+        assert!(s.events.watch().is_some());
+
+        update(&mut s, key(KeyCode::Esc, KeyModifiers::NONE), &c);
+        update(&mut s, key(KeyCode::Char('y'), KeyModifiers::NONE), &c);
+        assert!(s.events.watch().is_none());
+        assert!(
+            s.pending_events_watch_restart,
+            "the main loop must stop the watch worker"
+        );
+    }
+
+    #[test]
+    fn esc_in_watch_mode_with_no_matches_exits_directly() {
+        let mut s = watching_with_one_match();
+        s.events.watch_mut().unwrap().buffer.clear();
+        update(
+            &mut s,
+            key(KeyCode::Esc, KeyModifiers::NONE),
+            &tiny_config(),
+        );
+        assert!(s.events.watch().is_none());
+        assert!(s.pending_events_watch_restart);
     }
 }

@@ -14,6 +14,7 @@ pub(crate) struct BrowserHandler;
 impl ViewKeyHandler for BrowserHandler {
     fn handle_verb(state: &mut AppState, verb: ViewVerb) -> Option<UpdateResult> {
         use crate::input::BrowserVerb;
+        drop_stale_section_focus(state);
         // VersionControlModal verbs take priority when the modal is open.
         if let ViewVerb::VersionControlModal(v) = verb {
             return Some(handle_version_control_modal_verb(state, v));
@@ -34,16 +35,11 @@ impl ViewKeyHandler for BrowserHandler {
         if let ViewVerb::IdentityModal(v) = verb {
             return Some(handle_identity_modal_verb(state, v));
         }
-        // BrowserQueueVerb chords are dispatched when the listing panel
-        // has focus or the chord doesn't conflict with the tree-focus chord
-        // set. The shadow gate inside the keymap (T9) ensures these only
-        // fire on the Browser tab.
+        // The keymap produces these only while the listing has focus.
         if let ViewVerb::BrowserQueue(v) = verb {
             return Some(handle_browser_queue_verb(state, v));
         }
-        // BrowserPeek verbs take priority when the peek modal is open. The
-        // keymap shadow gate (T9) routes to BrowserPeekVerb only when
-        // peek_modal_open == true, so reaching here implies the modal is open.
+        // The keymap produces these only while the peek modal is open.
         if let ViewVerb::BrowserPeek(v) = verb {
             return Some(handle_browser_peek_verb(state, v));
         }
@@ -53,17 +49,19 @@ impl ViewKeyHandler for BrowserHandler {
         };
         match bv {
             BrowserVerb::Common(CommonVerb::Refresh) => {
-                // Browser's arena is rebuilt from the cluster
-                // snapshot, so the old per-worker force-tick oneshot is
-                // gone. Force-refresh now nudges every endpoint the
-                // arena depends on — each per-endpoint `Notify` wakes
-                // the sleeping fetch loop without jitter. A fresh
-                // `ClusterUpdate` → `ClusterChanged` round trip rebuilds
-                // the arena.
+                // Wake the fetchers the tree is built from.
                 use crate::cluster::ClusterEndpoint;
                 state.cluster.force(ClusterEndpoint::RootPgStatus);
                 state.cluster.force(ClusterEndpoint::ControllerServices);
                 state.cluster.force(ClusterEndpoint::ConnectionsByPg);
+                // On a connection also start its queue listing again.
+                // Dropping the old one cancels its server-side request.
+                if state.browser.queue_listing.take().is_some() {
+                    return Some(UpdateResult {
+                        queue_listing_followup: state.refresh_queue_listing_for_selection(),
+                        ..UpdateResult::redraw()
+                    });
+                }
             }
             BrowserVerb::Common(CommonVerb::Copy) => {
                 // Copy depends on where focus is: row value in detail focus,
@@ -73,15 +71,7 @@ impl ViewKeyHandler for BrowserHandler {
                     else {
                         return Some(UpdateResult::default());
                     };
-                    let preview: String = value.chars().take(40).collect();
-                    match state.copy_to_clipboard(value) {
-                        Ok(()) => {
-                            state.post_info(format!("copied: {preview}"));
-                        }
-                        Err(err) => {
-                            state.post_warning(format!("clipboard: {err}"));
-                        }
-                    }
+                    super::clipboard_copy(state, &value);
                 } else {
                     // Tree focus: copy the selected node's id.
                     let Some(&arena_idx) = state.browser.visible.get(state.browser.selected) else {
@@ -115,10 +105,7 @@ impl ViewKeyHandler for BrowserHandler {
                 }
             }
             BrowserVerb::OpenParameterContext => {
-                // The enabled() predicate gates this verb to PG rows that have
-                // a bound parameter context. Add a defensive guard (belt-and-
-                // suspenders against future refactors that bypass the enabled
-                // check) mirroring the ShowVersionControl pattern.
+                // `enabled()` already limits this verb to such rows.
                 if !state.browser_selection_pg_has_parameter_context_binding() {
                     return Some(UpdateResult::default());
                 }
@@ -141,7 +128,6 @@ impl ViewKeyHandler for BrowserHandler {
                             pg_id,
                             bound_context_id,
                         }),
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -180,18 +166,14 @@ impl ViewKeyHandler for BrowserHandler {
                         source_id,
                         fetch_signal,
                     }),
-                    tracer_followup: None,
                     sparkline_followup: None,
                     queue_listing_followup: None,
                     tracer_diff_followup: None,
                 });
             }
             BrowserVerb::Watch => {
-                // Defensive: enabled() gates this verb to UUID-bearing rows
-                // whose kind supports watch (Processor / PG / RPG). Belt-and-
-                // suspenders mirroring the OpenActionHistory pattern — if the
-                // selection has changed between hint render and dispatch,
-                // selected_component_id() returns None and the arm is a noop.
+                // `enabled()` already limits this verb to components that can
+                // be watched.
                 let Some(component_id) = state.browser.selected_component_id() else {
                     return Some(UpdateResult::default());
                 };
@@ -200,7 +182,6 @@ impl ViewKeyHandler for BrowserHandler {
                     intent: Some(super::PendingIntent::Goto(
                         crate::intent::CrossLink::OpenWatch { component_id },
                     )),
-                    tracer_followup: None,
                     sparkline_followup: None,
                     queue_listing_followup: None,
                     tracer_diff_followup: None,
@@ -208,10 +189,7 @@ impl ViewKeyHandler for BrowserHandler {
             }
             BrowserVerb::ShowVersionControl => {
                 if !state.browser_selection_is_versioned_pg() {
-                    // Defensive: `enabled()` prevents dispatch for non-versioned
-                    // PG rows, so this branch is unreachable under normal
-                    // operation. Keep the guard as belt-and-suspenders against
-                    // future refactors that might bypass the enabled check.
+                    // `enabled()` already limits this verb to versioned groups.
                     return Some(UpdateResult::default());
                 }
                 state
@@ -224,14 +202,13 @@ impl ViewKeyHandler for BrowserHandler {
                 return Some(UpdateResult {
                     redraw: true,
                     intent: Some(super::PendingIntent::SpawnVersionControlModalFetch { pg_id }),
-                    tracer_followup: None,
                     sparkline_followup: None,
                     queue_listing_followup: None,
                     tracer_diff_followup: None,
                 });
             }
             // OpenSearch / SearchNext / SearchPrev / Close are not bound on
-            // the Browser top-level — only inside the modals (handled by their
+            // the Browser top-level, only inside the modals (handled by their
             // own dispatch above). These arms keep the match exhaustive.
             BrowserVerb::Common(
                 CommonVerb::OpenSearch
@@ -264,7 +241,6 @@ impl ViewKeyHandler for BrowserHandler {
                         component_id,
                         component_kind: kind,
                     }),
-                    tracer_followup: None,
                     sparkline_followup: None,
                     queue_listing_followup: None,
                     tracer_diff_followup: None,
@@ -274,7 +250,6 @@ impl ViewKeyHandler for BrowserHandler {
         Some(UpdateResult {
             redraw: true,
             intent: None,
-            tracer_followup: None,
             sparkline_followup: None,
             queue_listing_followup: None,
             tracer_diff_followup: None,
@@ -282,6 +257,9 @@ impl ViewKeyHandler for BrowserHandler {
     }
 
     fn handle_focus(state: &mut AppState, action: FocusAction) -> Option<UpdateResult> {
+        if drop_stale_section_focus(state) {
+            return Some(UpdateResult::redraw());
+        }
         // Listing-row focus: drives the row cursor inside the queue
         // listing panel. Up/Down step one row; PgUp/PgDn step ten;
         // Home/End jump. The keymap's listing-focus shadow gate passes
@@ -334,14 +312,7 @@ impl ViewKeyHandler for BrowserHandler {
             let Some(&arena_idx) = state.browser.visible.get(state.browser.selected) else {
                 return Some(UpdateResult::default());
             };
-            let has_validation = match state.browser.details.get(&arena_idx) {
-                Some(NodeDetail::Processor(p)) => !p.validation_errors.is_empty(),
-                Some(NodeDetail::ControllerService(cs)) => !cs.validation_errors.is_empty(),
-                Some(NodeDetail::RemoteProcessGroup(d)) => !d.validation_errors.is_empty(),
-                _ => false,
-            };
-            let sections =
-                sections_for_arena_with_detail(&state.browser, arena_idx, has_validation);
+            let sections = sections_for_arena(&state.browser, arena_idx);
             return match action {
                 FocusAction::Ascend => {
                     // Return to tree focus.
@@ -349,7 +320,6 @@ impl ViewKeyHandler for BrowserHandler {
                     Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -366,7 +336,6 @@ impl ViewKeyHandler for BrowserHandler {
                     Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -383,7 +352,6 @@ impl ViewKeyHandler for BrowserHandler {
                     Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -400,7 +368,6 @@ impl ViewKeyHandler for BrowserHandler {
                     Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -425,7 +392,6 @@ impl ViewKeyHandler for BrowserHandler {
                     Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -451,7 +417,6 @@ impl ViewKeyHandler for BrowserHandler {
                         return Some(UpdateResult {
                             redraw: true,
                             intent: Some(intent),
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -492,7 +457,6 @@ impl ViewKeyHandler for BrowserHandler {
                                 return Some(UpdateResult {
                                     redraw: true,
                                     intent: Some(intent),
-                                    tracer_followup: None,
                                     sparkline_followup: None,
                                     queue_listing_followup: None,
                                     tracer_diff_followup: None,
@@ -521,7 +485,6 @@ impl ViewKeyHandler for BrowserHandler {
                                 return Some(UpdateResult {
                                     redraw: true,
                                     intent: Some(intent),
-                                    tracer_followup: None,
                                     sparkline_followup: None,
                                     queue_listing_followup: None,
                                     tracer_diff_followup: None,
@@ -550,7 +513,6 @@ impl ViewKeyHandler for BrowserHandler {
                         return Some(UpdateResult {
                             redraw: true,
                             intent: Some(intent),
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -574,7 +536,6 @@ impl ViewKeyHandler for BrowserHandler {
                         return Some(UpdateResult {
                             redraw: true,
                             intent: Some(intent),
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -601,7 +562,6 @@ impl ViewKeyHandler for BrowserHandler {
                         return Some(UpdateResult {
                             redraw: true,
                             intent: Some(intent),
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -632,7 +592,6 @@ impl ViewKeyHandler for BrowserHandler {
                         return Some(UpdateResult {
                             redraw: true,
                             intent: None,
-                            tracer_followup: None,
                             sparkline_followup: __sparkline_fu,
                             queue_listing_followup: __queue_listing_fu,
                             tracer_diff_followup: None,
@@ -655,7 +614,6 @@ impl ViewKeyHandler for BrowserHandler {
                         return Some(UpdateResult {
                             redraw: true,
                             intent: Some(intent),
-                            tracer_followup: None,
                             sparkline_followup: None,
                             queue_listing_followup: None,
                             tracer_diff_followup: None,
@@ -697,7 +655,6 @@ impl ViewKeyHandler for BrowserHandler {
                     Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -720,7 +677,6 @@ impl ViewKeyHandler for BrowserHandler {
                     Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -743,7 +699,6 @@ impl ViewKeyHandler for BrowserHandler {
                 Some(UpdateResult {
                     redraw: true,
                     intent: None,
-                    tracer_followup: None,
                     sparkline_followup: __sparkline_fu,
                     queue_listing_followup: __queue_listing_fu,
                     tracer_diff_followup: None,
@@ -757,7 +712,6 @@ impl ViewKeyHandler for BrowserHandler {
                 Some(UpdateResult {
                     redraw: true,
                     intent: None,
-                    tracer_followup: None,
                     sparkline_followup: __sparkline_fu,
                     queue_listing_followup: __queue_listing_fu,
                     tracer_diff_followup: None,
@@ -771,7 +725,6 @@ impl ViewKeyHandler for BrowserHandler {
                 Some(UpdateResult {
                     redraw: true,
                     intent: None,
-                    tracer_followup: None,
                     sparkline_followup: __sparkline_fu,
                     queue_listing_followup: __queue_listing_fu,
                     tracer_diff_followup: None,
@@ -785,7 +738,6 @@ impl ViewKeyHandler for BrowserHandler {
                 Some(UpdateResult {
                     redraw: true,
                     intent: None,
-                    tracer_followup: None,
                     sparkline_followup: __sparkline_fu,
                     queue_listing_followup: __queue_listing_fu,
                     tracer_diff_followup: None,
@@ -799,7 +751,6 @@ impl ViewKeyHandler for BrowserHandler {
                 Some(UpdateResult {
                     redraw: true,
                     intent: None,
-                    tracer_followup: None,
                     sparkline_followup: __sparkline_fu,
                     queue_listing_followup: __queue_listing_fu,
                     tracer_diff_followup: None,
@@ -813,7 +764,6 @@ impl ViewKeyHandler for BrowserHandler {
                 Some(UpdateResult {
                     redraw: true,
                     intent: None,
-                    tracer_followup: None,
                     sparkline_followup: __sparkline_fu,
                     queue_listing_followup: __queue_listing_fu,
                     tracer_diff_followup: None,
@@ -844,7 +794,6 @@ impl ViewKeyHandler for BrowserHandler {
                 Some(UpdateResult {
                     redraw: true,
                     intent: None,
-                    tracer_followup: None,
                     sparkline_followup: __sparkline_fu,
                     queue_listing_followup: __queue_listing_fu,
                     tracer_diff_followup: None,
@@ -874,7 +823,6 @@ impl ViewKeyHandler for BrowserHandler {
                 Some(UpdateResult {
                     redraw: true,
                     intent: None,
-                    tracer_followup: None,
                     sparkline_followup: __sparkline_fu,
                     queue_listing_followup: __queue_listing_fu,
                     tracer_diff_followup: None,
@@ -900,7 +848,6 @@ impl ViewKeyHandler for BrowserHandler {
                     return Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -914,13 +861,12 @@ impl ViewKeyHandler for BrowserHandler {
                     Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: __sparkline_fu,
                         queue_listing_followup: __queue_listing_fu,
                         tracer_diff_followup: None,
                     })
                 } else if !sections.is_empty() {
-                    // Leaf node with focusable sections — enter detail focus.
+                    // A leaf with focusable sections: enter detail focus.
                     state.browser.detail_focus = DetailFocus::Section {
                         idx: 0,
                         rows: [0; MAX_DETAIL_SECTIONS],
@@ -929,7 +875,6 @@ impl ViewKeyHandler for BrowserHandler {
                     Some(UpdateResult {
                         redraw: true,
                         intent: None,
-                        tracer_followup: None,
                         sparkline_followup: None,
                         queue_listing_followup: None,
                         tracer_diff_followup: None,
@@ -948,7 +893,6 @@ impl ViewKeyHandler for BrowserHandler {
                 Some(UpdateResult {
                     redraw: true,
                     intent: None,
-                    tracer_followup: None,
                     sparkline_followup: __sparkline_fu,
                     queue_listing_followup: __queue_listing_fu,
                     tracer_diff_followup: None,
@@ -971,7 +915,6 @@ impl ViewKeyHandler for BrowserHandler {
                 Some(UpdateResult {
                     redraw: true,
                     intent: None,
-                    tracer_followup: None,
                     sparkline_followup: None,
                     queue_listing_followup: None,
                     tracer_diff_followup: None,
@@ -994,7 +937,6 @@ impl ViewKeyHandler for BrowserHandler {
                 Some(UpdateResult {
                     redraw: true,
                     intent: None,
-                    tracer_followup: None,
                     sparkline_followup: None,
                     queue_listing_followup: None,
                     tracer_diff_followup: None,
@@ -1087,7 +1029,7 @@ impl ViewKeyHandler for BrowserHandler {
 
     fn blocks_app_shortcuts(state: &AppState) -> bool {
         // While the search bar is capturing keys, F1-F5 / `?` / `:` /
-        // Shift+F must NOT escape the modal — the user is mid-typing.
+        // Shift+F must NOT escape the modal. The user is mid-typing.
         Self::is_text_input_focused(state)
     }
 
@@ -1115,7 +1057,6 @@ impl ViewKeyHandler for BrowserHandler {
             return Some(UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1143,7 +1084,6 @@ impl ViewKeyHandler for BrowserHandler {
             return Some(UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1171,7 +1111,6 @@ impl ViewKeyHandler for BrowserHandler {
             return Some(UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1199,7 +1138,6 @@ impl ViewKeyHandler for BrowserHandler {
             return Some(UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1227,7 +1165,6 @@ impl ViewKeyHandler for BrowserHandler {
             return Some(UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1256,7 +1193,6 @@ impl ViewKeyHandler for BrowserHandler {
             return Some(UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1286,7 +1222,6 @@ impl ViewKeyHandler for BrowserHandler {
         Some(UpdateResult {
             redraw: true,
             intent: None,
-            tracer_followup: None,
             sparkline_followup: None,
             queue_listing_followup: None,
             tracer_diff_followup: None,
@@ -1294,10 +1229,9 @@ impl ViewKeyHandler for BrowserHandler {
     }
 }
 
-/// Return the `DetailSections` for the node at `arena_idx`, taking the
-/// PG parameter-context binding into account. For ProcessGroup nodes this
-/// calls `DetailSections::for_pg_node(has_param_ctx)` instead of the
-/// generic `for_node(kind)`; all other kinds fall back to `for_node`.
+/// Focusable detail sections of the node at `arena_idx`, in display order.
+/// `ValidationErrors` and, for process groups, the parameter context are
+/// listed only when the node has them.
 fn sections_for_arena(
     browser: &crate::view::browser::state::BrowserState,
     arena_idx: usize,
@@ -1306,28 +1240,33 @@ fn sections_for_arena(
         return DetailSections(&[]);
     };
     if matches!(node.kind, crate::client::NodeKind::ProcessGroup) {
-        let has_param_ctx = node.parameter_context_ref.is_some();
-        return DetailSections::for_pg_node(has_param_ctx);
+        return DetailSections::for_pg_node(node.parameter_context_ref.is_some());
     }
-    DetailSections::for_node(node.kind)
+    let has_validation_errors = match browser.details.get(&arena_idx) {
+        Some(NodeDetail::Processor(p)) => !p.validation_errors.is_empty(),
+        Some(NodeDetail::ControllerService(cs)) => !cs.validation_errors.is_empty(),
+        Some(NodeDetail::RemoteProcessGroup(d)) => !d.validation_errors.is_empty(),
+        _ => false,
+    };
+    DetailSections::for_node_detail(node.kind, has_validation_errors)
 }
 
-/// Return the `DetailSections` for the node at `arena_idx`, including
-/// `ValidationErrors` when the detail snapshot reports errors. PG nodes
-/// use `for_pg_node` to conditionally include the ParameterContext section.
-fn sections_for_arena_with_detail(
-    browser: &crate::view::browser::state::BrowserState,
-    arena_idx: usize,
-    has_validation: bool,
-) -> DetailSections {
-    let Some(node) = browser.nodes.get(arena_idx) else {
-        return DetailSections(&[]);
+/// Leave section focus when the focused section no longer exists. A poll can
+/// remove one while it has focus, for example when a validation error is fixed
+/// or a parameter-context binding goes away. Returns whether it did.
+fn drop_stale_section_focus(state: &mut AppState) -> bool {
+    let DetailFocus::Section { idx, .. } = state.browser.detail_focus else {
+        return false;
     };
-    if matches!(node.kind, crate::client::NodeKind::ProcessGroup) {
-        let has_param_ctx = node.parameter_context_ref.is_some();
-        return DetailSections::for_pg_node(has_param_ctx);
+    let exists = state
+        .browser
+        .visible
+        .get(state.browser.selected)
+        .is_some_and(|&arena_idx| idx < sections_for_arena(&state.browser, arena_idx).len());
+    if !exists {
+        state.browser.detail_focus = DetailFocus::Tree;
     }
-    DetailSections::for_node_detail(node.kind, has_validation)
+    !exists
 }
 
 /// Dispatch a `VersionControlModalVerb` action. Called when the
@@ -1342,7 +1281,6 @@ fn handle_version_control_modal_verb(
     let redraw = || UpdateResult {
         redraw: true,
         intent: None,
-        tracer_followup: None,
         sparkline_followup: None,
         queue_listing_followup: None,
         tracer_diff_followup: None,
@@ -1378,11 +1316,7 @@ fn handle_version_control_modal_verb(
         }
         V::Common(CommonVerb::Copy) => {
             if let Some(text) = version_control_modal_copy_text(&state.browser) {
-                let preview: String = text.chars().take(40).collect();
-                match state.copy_to_clipboard(text) {
-                    Ok(()) => state.post_info(format!("copied: {preview}")),
-                    Err(err) => state.post_warning(format!("clipboard: {err}")),
-                }
+                super::clipboard_copy(state, &text);
             }
             redraw()
         }
@@ -1399,13 +1333,12 @@ fn handle_version_control_modal_verb(
             };
             modal.differences = crate::view::browser::state::VersionControlDifferenceLoad::Loading;
             let pg_id = modal.pg_id.clone();
-            // Dropping the search index too — body is changing.
+            // Drop the search index too, because the body changes.
             modal.search = None;
             state.browser.version_modal_handle = None;
             UpdateResult {
                 redraw: true,
                 intent: Some(super::PendingIntent::SpawnVersionControlModalFetch { pg_id }),
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1413,10 +1346,8 @@ fn handle_version_control_modal_verb(
         }
         V::ScrollUp => {
             if let Some(modal) = state.browser.version_modal.as_mut() {
-                // Content_rows is unknown here; pass usize::MAX so the
-                // widget clamp degrades to "render is the source of
-                // truth" — render pass updates `last_viewport_rows`
-                // and re-clamps via page_down/jump_bottom on next tick.
+                // The number of wrapped rows is only known while drawing,
+                // which clamps the offset.
                 modal.scroll.vertical.scroll_by(-1, usize::MAX);
             }
             redraw()
@@ -1466,7 +1397,6 @@ fn handle_parameter_context_modal_verb(
     let redraw = || UpdateResult {
         redraw: true,
         intent: None,
-        tracer_followup: None,
         sparkline_followup: None,
         queue_listing_followup: None,
         tracer_diff_followup: None,
@@ -1510,7 +1440,7 @@ fn handle_parameter_context_modal_verb(
             let pg_id = modal.originating_pg_id.clone();
             modal.load =
                 crate::view::browser::state::parameter_context_modal::ParameterContextLoad::Loading;
-            // Drop the search index too — body is changing.
+            // Drop the search index too, because the body changes.
             modal.search = None;
             state.browser.parameter_modal_handle = None;
             // Re-look up the bound context id. The binding may have
@@ -1526,7 +1456,6 @@ fn handle_parameter_context_modal_verb(
                         pg_id,
                         bound_context_id,
                     }),
-                    tracer_followup: None,
                     sparkline_followup: None,
                     queue_listing_followup: None,
                     tracer_diff_followup: None,
@@ -1551,20 +1480,21 @@ fn handle_parameter_context_modal_verb(
         V::ToggleByContext => {
             if let Some(modal) = state.browser.parameter_modal.as_mut() {
                 modal.by_context_mode = !modal.by_context_mode;
-                modal.scroll.jump_top();
+                modal.reset_body();
             }
             redraw()
         }
         V::ToggleShadowed => {
             if let Some(modal) = state.browser.parameter_modal.as_mut() {
                 modal.show_shadowed = !modal.show_shadowed;
+                modal.reset_body();
             }
             redraw()
         }
         V::ToggleUsedBy => {
             if let Some(modal) = state.browser.parameter_modal.as_mut() {
                 modal.show_used_by = !modal.show_used_by;
-                modal.scroll.jump_top();
+                modal.reset_body();
             }
             redraw()
         }
@@ -1572,7 +1502,7 @@ fn handle_parameter_context_modal_verb(
             if let Some(modal) = state.browser.parameter_modal.as_mut() {
                 match modal.focused_pane {
                     ParameterContextPane::Sidebar => {
-                        modal.sidebar_index = modal.sidebar_index.saturating_sub(1);
+                        modal.select_context(modal.sidebar_index.saturating_sub(1));
                     }
                     ParameterContextPane::Body => {
                         modal.scroll.scroll_by(-1, usize::MAX);
@@ -1585,14 +1515,7 @@ fn handle_parameter_context_modal_verb(
             if let Some(modal) = state.browser.parameter_modal.as_mut() {
                 match modal.focused_pane {
                     ParameterContextPane::Sidebar => {
-                        let chain_len = match &modal.load {
-                            crate::view::browser::state::parameter_context_modal::ParameterContextLoad::Loaded(chain) => chain.len(),
-                            _ => 0,
-                        };
-                        if chain_len > 0 {
-                            modal.sidebar_index =
-                                (modal.sidebar_index + 1).min(chain_len.saturating_sub(1));
-                        }
+                        modal.select_context(modal.sidebar_index + 1);
                     }
                     ParameterContextPane::Body => {
                         modal.scroll.scroll_by(1, usize::MAX);
@@ -1605,7 +1528,7 @@ fn handle_parameter_context_modal_verb(
             if let Some(modal) = state.browser.parameter_modal.as_mut() {
                 match modal.focused_pane {
                     ParameterContextPane::Sidebar => {
-                        modal.sidebar_index = 0;
+                        modal.select_context(0);
                     }
                     ParameterContextPane::Body => {
                         modal.scroll.page_up();
@@ -1618,13 +1541,7 @@ fn handle_parameter_context_modal_verb(
             if let Some(modal) = state.browser.parameter_modal.as_mut() {
                 match modal.focused_pane {
                     ParameterContextPane::Sidebar => {
-                        let chain_len = match &modal.load {
-                            crate::view::browser::state::parameter_context_modal::ParameterContextLoad::Loaded(chain) => chain.len(),
-                            _ => 0,
-                        };
-                        if chain_len > 0 {
-                            modal.sidebar_index = chain_len.saturating_sub(1);
-                        }
+                        modal.select_context(usize::MAX);
                     }
                     ParameterContextPane::Body => {
                         modal.scroll.page_down(usize::MAX);
@@ -1637,7 +1554,7 @@ fn handle_parameter_context_modal_verb(
             if let Some(modal) = state.browser.parameter_modal.as_mut() {
                 match modal.focused_pane {
                     ParameterContextPane::Sidebar => {
-                        modal.sidebar_index = 0;
+                        modal.select_context(0);
                     }
                     ParameterContextPane::Body => {
                         modal.scroll.jump_top();
@@ -1650,13 +1567,7 @@ fn handle_parameter_context_modal_verb(
             if let Some(modal) = state.browser.parameter_modal.as_mut() {
                 match modal.focused_pane {
                     ParameterContextPane::Sidebar => {
-                        let chain_len = match &modal.load {
-                            crate::view::browser::state::parameter_context_modal::ParameterContextLoad::Loaded(chain) => chain.len(),
-                            _ => 0,
-                        };
-                        if chain_len > 0 {
-                            modal.sidebar_index = chain_len.saturating_sub(1);
-                        }
+                        modal.select_context(usize::MAX);
                     }
                     ParameterContextPane::Body => {
                         modal.scroll.jump_bottom(usize::MAX);
@@ -1679,11 +1590,7 @@ fn handle_parameter_context_modal_verb(
         }
         V::Common(CommonVerb::Copy) => {
             if let Some(text) = parameter_context_modal_copy_text(&state.browser) {
-                let preview: String = text.chars().take(40).collect();
-                match state.copy_to_clipboard(text) {
-                    Ok(()) => state.post_info(format!("copied: {preview}")),
-                    Err(err) => state.post_warning(format!("clipboard: {err}")),
-                }
+                super::clipboard_copy(state, &text);
             }
             redraw()
         }
@@ -1767,7 +1674,6 @@ fn handle_action_history_modal_verb(
     let redraw = || UpdateResult {
         redraw: true,
         intent: None,
-        tracer_followup: None,
         sparkline_followup: None,
         queue_listing_followup: None,
         tracer_diff_followup: None,
@@ -1805,7 +1711,6 @@ fn handle_action_history_modal_verb(
                     source_id,
                     fetch_signal,
                 }),
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -1869,21 +1774,20 @@ fn handle_action_history_modal_verb(
             redraw()
         }
         V::Common(CommonVerb::SearchNext) => {
-            if let Some(modal) = state.browser.action_history_modal.as_mut()
-                && let Some(s) = modal.search.as_mut()
-                && !s.matches.is_empty()
-            {
-                s.current = Some(s.current.map_or(0, |c| (c + 1) % s.matches.len()));
+            if let Some(modal) = state.browser.action_history_modal.as_mut() {
+                if let Some(s) = modal.search.as_mut() {
+                    s.select_next();
+                }
+                modal.follow_match();
             }
             redraw()
         }
         V::Common(CommonVerb::SearchPrev) => {
-            if let Some(modal) = state.browser.action_history_modal.as_mut()
-                && let Some(s) = modal.search.as_mut()
-                && !s.matches.is_empty()
-            {
-                let len = s.matches.len();
-                s.current = Some(s.current.map_or(len - 1, |c| (c + len - 1) % len));
+            if let Some(modal) = state.browser.action_history_modal.as_mut() {
+                if let Some(s) = modal.search.as_mut() {
+                    s.select_prev();
+                }
+                modal.follow_match();
             }
             redraw()
         }
@@ -2015,11 +1919,7 @@ fn handle_browser_queue_verb(
                 };
                 row.uuid.clone()
             };
-            let preview: String = uuid.chars().take(40).collect();
-            match state.copy_to_clipboard(uuid) {
-                Ok(()) => state.post_info(format!("copied: {preview}")),
-                Err(err) => state.post_warning(format!("clipboard: {err}")),
-            }
+            super::clipboard_copy(state, &uuid);
             UpdateResult {
                 redraw: true,
                 ..Default::default()
@@ -2075,16 +1975,17 @@ fn handle_browser_peek_verb(
 ) -> UpdateResult {
     use crate::input::{BrowserPeekVerb, CommonVerb};
 
+    let peek = state
+        .browser
+        .queue_listing
+        .as_mut()
+        .and_then(|l| l.peek.as_mut());
+
     match verb {
-        // Esc — cascades: closes search prompt first, then closes the modal.
+        // Esc closes the search prompt first, then the modal.
         BrowserPeekVerb::Common(CommonVerb::Close) => {
             // Cascade: close search prompt → close modal.
-            let close_modal = match state
-                .browser
-                .queue_listing
-                .as_mut()
-                .and_then(|l| l.peek.as_mut())
-            {
+            let close_modal = match peek {
                 Some(peek) => {
                     if peek.search.is_some() {
                         peek.close_search();
@@ -2104,12 +2005,7 @@ fn handle_browser_peek_verb(
             }
         }
         BrowserPeekVerb::Common(CommonVerb::OpenSearch) => {
-            if let Some(peek) = state
-                .browser
-                .queue_listing
-                .as_mut()
-                .and_then(|l| l.peek.as_mut())
-            {
+            if let Some(peek) = peek {
                 peek.open_search();
             }
             UpdateResult {
@@ -2118,12 +2014,7 @@ fn handle_browser_peek_verb(
             }
         }
         BrowserPeekVerb::Common(CommonVerb::SearchNext) => {
-            if let Some(peek) = state
-                .browser
-                .queue_listing
-                .as_mut()
-                .and_then(|l| l.peek.as_mut())
-            {
+            if let Some(peek) = peek {
                 peek.cycle_search_next();
             }
             UpdateResult {
@@ -2132,13 +2023,30 @@ fn handle_browser_peek_verb(
             }
         }
         BrowserPeekVerb::Common(CommonVerb::SearchPrev) => {
-            if let Some(peek) = state
-                .browser
-                .queue_listing
-                .as_mut()
-                .and_then(|l| l.peek.as_mut())
-            {
+            if let Some(peek) = peek {
                 peek.cycle_search_prev();
+            }
+            UpdateResult {
+                redraw: true,
+                ..Default::default()
+            }
+        }
+        BrowserPeekVerb::ScrollUp
+        | BrowserPeekVerb::ScrollDown
+        | BrowserPeekVerb::PageUp
+        | BrowserPeekVerb::PageDown
+        | BrowserPeekVerb::JumpTop
+        | BrowserPeekVerb::JumpBottom => {
+            if let Some(peek) = peek {
+                let rows = peek.attrs.as_ref().map_or(0, |a| a.len());
+                match verb {
+                    BrowserPeekVerb::ScrollUp => peek.scroll.scroll_by(-1, rows),
+                    BrowserPeekVerb::ScrollDown => peek.scroll.scroll_by(1, rows),
+                    BrowserPeekVerb::PageUp => peek.scroll.page_up(),
+                    BrowserPeekVerb::PageDown => peek.scroll.page_down(rows),
+                    BrowserPeekVerb::JumpTop => peek.scroll.jump_top(),
+                    _ => peek.scroll.jump_bottom(rows),
+                }
             }
             UpdateResult {
                 redraw: true,
@@ -2153,18 +2061,14 @@ fn handle_browser_peek_verb(
                 .and_then(|l| l.peek.as_ref())
                 .and_then(|p| p.attrs_as_json());
             if let Some(json) = json {
-                let preview: String = json.chars().take(40).collect();
-                match state.copy_to_clipboard(json) {
-                    Ok(()) => state.post_info(format!("copied: {preview}")),
-                    Err(err) => state.post_warning(format!("clipboard: {err}")),
-                }
+                super::clipboard_copy(state, &json);
             }
             UpdateResult {
                 redraw: true,
                 ..Default::default()
             }
         }
-        // Refresh and Copy are not bound on the peek modal — Refresh
+        // Refresh and Copy are not bound on the peek modal. Refresh
         // would clobber the in-progress GET; Copy is shadowed by
         // CopyAsJson which has the same chord (`c`). Keep the match
         // exhaustive.
@@ -2188,7 +2092,7 @@ fn action_history_check_signal_next_page(
     }
 }
 
-fn format_action_tsv(action: &nifi_rust_client::dynamic::types::ActionEntity) -> String {
+fn format_action_tsv(action: &nifi_rust_client::types::ActionEntity) -> String {
     let inner = action.action.as_ref();
     let timestamp = action.timestamp.as_deref().unwrap_or("");
     let user = inner.and_then(|a| a.user_identity.as_deref()).unwrap_or("");
@@ -2209,7 +2113,6 @@ fn handle_access_modal_verb(
     let redraw = || UpdateResult {
         redraw: true,
         intent: None,
-        tracer_followup: None,
         sparkline_followup: None,
         queue_listing_followup: None,
         tracer_diff_followup: None,
@@ -2274,7 +2177,6 @@ fn handle_access_modal_verb(
                     identity_id,
                     identity_kind: kind,
                 }),
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -2327,15 +2229,53 @@ fn handle_access_modal_verb(
                     component_id,
                     component_kind,
                 }),
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
             }
         }
-        // Close and DrillIdentity are handled before the modal borrow above.
-        V::Common(_) | V::DrillIdentity => redraw(),
+        V::Common(CommonVerb::Copy) => {
+            let text = modal
+                .matrix
+                .get(modal.scroll.selected)
+                .map(access_row_copy_text);
+            if let Some(text) = text {
+                super::clipboard_copy(state, &text);
+            }
+            redraw()
+        }
+        // Handled before the modal borrow above.
+        V::Common(
+            CommonVerb::Close
+            | CommonVerb::OpenSearch
+            | CommonVerb::SearchNext
+            | CommonVerb::SearchPrev,
+        )
+        | V::DrillIdentity => redraw(),
     }
+}
+
+/// One access-matrix row as tab-separated text: identity, kind, then one
+/// `axis=value` column per axis.
+fn access_row_copy_text(row: &crate::view::browser::state::access_modal::MatrixRow) -> String {
+    use crate::view::browser::state::access_modal::{Axis, MatrixCell};
+    let mut out = format!(
+        "{}\t{}",
+        row.tenant.identity,
+        if row.is_group { "group" } else { "user" }
+    );
+    for axis in Axis::ALL {
+        let value = match row.cells.get(&axis) {
+            Some(MatrixCell::Direct) => "direct",
+            Some(MatrixCell::Inherited { .. }) => "inherited",
+            Some(MatrixCell::Forbidden) => "forbidden",
+            Some(MatrixCell::Error) => "error",
+            Some(MatrixCell::NotApplicable) => "n/a",
+            Some(MatrixCell::None) | None => "none",
+        };
+        out.push_str(&format!("\t{}={value}", axis.header()));
+    }
+    out
 }
 
 /// Dispatch an `IdentityModalVerb` action. Called when the identity drill-in
@@ -2349,7 +2289,6 @@ fn handle_identity_modal_verb(
     let redraw = || UpdateResult {
         redraw: true,
         intent: None,
-        tracer_followup: None,
         sparkline_followup: None,
         queue_listing_followup: None,
         tracer_diff_followup: None,
@@ -2412,7 +2351,6 @@ fn handle_identity_modal_verb(
                             group_id,
                         },
                     )),
-                    tracer_followup: None,
                     sparkline_followup: None,
                     queue_listing_followup: None,
                     tracer_diff_followup: None,
@@ -2455,8 +2393,40 @@ fn handle_identity_modal_verb(
             modal.scroll.jump_bottom(len);
             redraw()
         }
-        // Close and CrossLink are handled before the modal borrow above.
-        V::Common(_) | V::CrossLink => redraw(),
+        V::Common(CommonVerb::Copy) => {
+            let resource = modal
+                .grants
+                .get(modal.scroll.selected)
+                .map(|g| g.resource.clone());
+            if let Some(resource) = resource {
+                super::clipboard_copy(state, &resource);
+            }
+            redraw()
+        }
+        V::Common(CommonVerb::Refresh) => {
+            let identity_id = modal.identity_id.clone();
+            let identity_kind = modal.kind;
+            *modal = crate::view::browser::state::identity_modal::IdentityModalState::pending(
+                identity_kind,
+                identity_id.clone(),
+                modal.identity.clone(),
+            );
+            UpdateResult {
+                intent: Some(super::PendingIntent::SpawnIdentityModalFetch {
+                    identity_id,
+                    identity_kind,
+                }),
+                ..UpdateResult::redraw()
+            }
+        }
+        // Handled before the modal borrow above.
+        V::Common(
+            CommonVerb::Close
+            | CommonVerb::OpenSearch
+            | CommonVerb::SearchNext
+            | CommonVerb::SearchPrev,
+        )
+        | V::CrossLink => redraw(),
     }
 }
 

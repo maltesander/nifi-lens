@@ -34,7 +34,7 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::client::{FolderKind, NodeKind, NodeStatusSummary};
 use crate::theme;
-use crate::view::browser::state::{BrowserState, FlowIndex, NodeDetail, PgHealth};
+use crate::view::browser::state::{BrowserState, NodeDetail, PgHealth};
 use crate::widget::modal::LOADING_LABEL;
 
 /// Render an "Identity" Panel containing caller-built lines.
@@ -72,12 +72,6 @@ pub(super) const SPARKLINE_GAP_COLS: u16 = 2;
 /// is suppressed entirely when the remainder is narrower than
 /// `SPARKLINE_MIN_RIGHT_HALF_WIDTH`, so left-half content never gets
 /// truncated mid-word into the strip.
-///
-/// This used to do a fixed 50/50 horizontal split which produced visual
-/// overlap (`5 iloading…`) whenever the identity text was wider than
-/// half of the inner area. Sizing the left side to the actual content
-/// width — not a percentage — is what makes the gap reliable at every
-/// terminal size.
 pub(super) fn render_identity_panel_with_sparkline<F>(
     frame: &mut Frame,
     area: Rect,
@@ -128,7 +122,7 @@ pub(super) fn render_identity_panel_with_sparkline<F>(
 /// Render the 3-line inline sparkline strip into `area`. When `area.width`
 /// is below `SPARKLINE_MIN_RIGHT_HALF_WIDTH`, `sparkline` is `None`,
 /// `endpoint_missing` is set, or the series is empty, renders a
-/// single-line muted placeholder instead. Pure rendering — no allocation
+/// single-line muted placeholder instead. Pure rendering, no allocation
 /// beyond the returned `Line`s.
 pub(super) fn render_inline_sparkline_strip(
     frame: &mut Frame,
@@ -169,7 +163,7 @@ pub(super) fn render_inline_sparkline_strip(
     // NiFi can return a successful status-history response with no
     // aggregate snapshots (idle / freshly-created components before its
     // compactor catches up). Falling through would render rows like
-    // `in     peak 0` with no glyphs — a broken-looking strip. Surface
+    // `in     peak 0` with no glyphs, which looks broken. Surface
     // the same muted placeholder the 404 branch uses instead.
     if series.buckets.is_empty() {
         frame.render_widget(
@@ -194,7 +188,7 @@ pub(super) fn render_inline_sparkline_strip(
     // Use `map(unwrap_or(0))` rather than `filter_map`: when the metric
     // is missing for some buckets (or the key didn't match in the
     // reducer), we still want the row to render with the same length as
-    // `in`/`out` — a row that vanishes whenever a metric is partially
+    // `in`/`out`. A row that vanishes whenever a metric is partially
     // absent is more confusing than zeros. `peak` reflects the actual
     // recorded values, so all-zeros still surface as `peak 0`.
     let (row1_label, row2_label) = match sparkline.kind {
@@ -293,7 +287,7 @@ pub(super) fn format_property_value(
             Span::styled(" →", theme::muted()),
         ]));
     }
-    // Parameter reference annotation — only when the owning PG has a
+    // Parameter reference annotation: only when the owning PG has a
     // bound context.
     if state.parameter_context_ref_for(owning_pg_id).is_some() {
         match scan_param_refs(raw) {
@@ -316,12 +310,12 @@ pub(super) fn format_property_value(
 }
 
 /// Map a wire version-control state to the (label, style) shown as a
-/// trailing chip on Browser tree rows. Returns `None` for `UpToDate` —
+/// trailing chip on Browser tree rows. Returns `None` for `UpToDate`,
 /// callers must skip rendering when this returns `None`.
 pub(super) fn chip_for_state(
-    state: nifi_rust_client::dynamic::types::VersionControlInformationDtoState,
+    state: &nifi_rust_client::types::VersionControlInformationDtoState,
 ) -> Option<(&'static str, ratatui::style::Style)> {
-    use nifi_rust_client::dynamic::types::VersionControlInformationDtoState as S;
+    use nifi_rust_client::types::VersionControlInformationDtoState as S;
     match state {
         S::UpToDate => None,
         S::Stale => Some(("STALE", crate::theme::warning())),
@@ -338,7 +332,6 @@ pub fn render(
     frame: &mut Frame,
     area: Rect,
     state: &BrowserState,
-    _flow_index: &Option<FlowIndex>,
     bulletins: &std::collections::VecDeque<crate::client::BulletinSnapshot>,
     cluster: &crate::cluster::snapshot::ClusterSnapshot,
     age_warning: std::time::Duration,
@@ -494,7 +487,7 @@ fn render_tree(
         ];
         if matches!(node.kind, crate::client::NodeKind::ProcessGroup)
             && let Some(summary) = BrowserState::version_control_for(cluster, &node.id)
-            && let Some((label, style)) = chip_for_state(summary.state)
+            && let Some((label, style)) = chip_for_state(&summary.state)
         {
             row_spans.push(Span::raw(" "));
             row_spans.push(Span::styled(format!("[{label}]"), style.patch(row_style)));
@@ -727,22 +720,22 @@ mod tests {
 #[cfg(test)]
 mod chip_tests {
     use super::chip_for_state;
-    use nifi_rust_client::dynamic::types::VersionControlInformationDtoState as S;
+    use nifi_rust_client::types::VersionControlInformationDtoState as S;
 
     #[test]
     fn up_to_date_renders_no_chip() {
-        assert!(chip_for_state(S::UpToDate).is_none());
+        assert!(chip_for_state(&S::UpToDate).is_none());
     }
 
     #[test]
     fn each_drift_state_has_a_chip() {
-        assert_eq!(chip_for_state(S::Stale).unwrap().0, "STALE");
-        assert_eq!(chip_for_state(S::LocallyModified).unwrap().0, "MODIFIED");
+        assert_eq!(chip_for_state(&S::Stale).unwrap().0, "STALE");
+        assert_eq!(chip_for_state(&S::LocallyModified).unwrap().0, "MODIFIED");
         assert_eq!(
-            chip_for_state(S::LocallyModifiedAndStale).unwrap().0,
+            chip_for_state(&S::LocallyModifiedAndStale).unwrap().0,
             "STALE+MOD"
         );
-        assert_eq!(chip_for_state(S::SyncFailure).unwrap().0, "SYNC-ERR");
+        assert_eq!(chip_for_state(&S::SyncFailure).unwrap().0, "SYNC-ERR");
     }
 }
 
@@ -798,7 +791,7 @@ mod tree_render_tests {
     use crate::test_support::{TEST_BACKEND_SHORT, test_backend};
     use crate::view::browser::state::TreeNode;
     use insta::assert_snapshot;
-    use nifi_rust_client::dynamic::types::VersionControlInformationDtoState;
+    use nifi_rust_client::types::VersionControlInformationDtoState;
     use ratatui::Terminal;
 
     fn seeded_state_with_one_pg(pg_id: &str, pg_name: &str) -> BrowserState {
@@ -1002,7 +995,6 @@ mod snapshots {
                     f,
                     f.area(),
                     state,
-                    &None,
                     &bulletins,
                     &cluster,
                     std::time::Duration::from_secs(5 * 60),

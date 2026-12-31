@@ -1,9 +1,9 @@
 //! Integration tests for the version-control drift feature. Runs
 //! against the live fixture (`./integration-tests/run.sh`) on both
-//! NiFi 2.6.0 (floor) and 2.10.0 (ceiling).
+//! NiFi 2.6.0 (floor) and 2.13.0 (ceiling).
 //!
-//! These tests exercise the data path — `version_information_optional`,
-//! `local_modifications` — not the UI surface (which is covered by
+//! These tests exercise the data path (`version_information_optional`,
+//! `local_modifications`), not the UI surface (which is covered by
 //! snapshot tests at the unit level). The fixture must contain two
 //! PGs created by the seeder's `fixture::versioned` module:
 //!   - `versioned-clean` → `UP_TO_DATE`.
@@ -12,8 +12,8 @@
 //! The marker PG (`nifilens-fixture-v8`) itself is unversioned.
 
 use nifi_lens::client::{NifiClient, NodeKind};
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
-use nifi_rust_client::dynamic::types::VersionControlInformationDtoState;
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
+use nifi_rust_client::types::VersionControlInformationDtoState;
 
 #[path = "common/mod.rs"]
 mod common;
@@ -28,7 +28,6 @@ fn it_context(version: &str) -> ResolvedContext {
         name: context_for(version),
         url: format!("https://localhost:{}", port_for(version)),
         auth: ResolvedAuth::Password { username, password },
-        version_strategy: VersionStrategy::Closest,
         insecure_tls: false,
         ca_cert_path: Some(ca_path.into()),
         proxied_entities_chain: None,
@@ -143,7 +142,7 @@ async fn versioned_modified_local_modifications_lists_property_change() {
 
         // The seeder mutates Log Level from INFO to WARN on vc-mod-LogAttribute.
         // NiFi's `DifferenceDto` carries only `differenceType` (kind) and
-        // `difference` (description) — there's no separate property-name
+        // `difference` (description): there's no separate property-name
         // field. NiFi 2.6.0 returns kind="Property Value Changed" with
         // description="From 'INFO' to 'WARN'" (no property key in either);
         // newer versions may return enum-style "PROPERTY_CHANGED". Match

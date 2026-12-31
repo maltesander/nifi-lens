@@ -12,13 +12,14 @@ use crate::timestamp::format_age_secs;
 use crate::view::browser::state::queue_listing::QueueListingPeekState;
 use crate::widget::panel::Panel;
 use crate::widget::search::SearchState;
+use crate::widget::text::one_line;
 
 /// Render the full-screen flowfile peek modal into `area`.
 ///
 /// - Identity fields are shown immediately from `state.identity`.
 /// - Attributes table renders once `state.attrs` is populated by the worker.
 /// - Error and loading chips appear in the panel's right title until data arrives.
-pub fn render_peek_modal(f: &mut Frame<'_>, area: Rect, state: &QueueListingPeekState) {
+pub fn render_peek_modal(f: &mut Frame<'_>, area: Rect, state: &mut QueueListingPeekState) {
     if crate::widget::modal::render_too_small(f, area) {
         return;
     }
@@ -50,7 +51,7 @@ pub fn render_peek_modal(f: &mut Frame<'_>, area: Rect, state: &QueueListingPeek
     render_attrs(f, chunks[2], state);
 
     // The hint strip and the search prompt share the same bottom row.
-    // While the user is typing a query, render only the prompt — the
+    // While the user is typing a query, render only the prompt. The
     // Paragraph widget clears the row, so the hint text is fully
     // replaced rather than partially overwritten.
     let prompt_active = state
@@ -131,11 +132,11 @@ fn render_separator(f: &mut Frame<'_>, area: Rect) {
     );
 }
 
-fn render_attrs(f: &mut Frame<'_>, area: Rect, state: &QueueListingPeekState) {
+fn render_attrs(f: &mut Frame<'_>, area: Rect, state: &mut QueueListingPeekState) {
     let Some(attrs) = state.attrs.as_ref() else {
         if state.error.is_some() {
             let line = Line::from(Span::styled(
-                "failed to fetch attributes — Esc to close",
+                "failed to fetch attributes, Esc to close",
                 theme::warning(),
             ));
             f.render_widget(Paragraph::new(line), area);
@@ -147,10 +148,6 @@ fn render_attrs(f: &mut Frame<'_>, area: Rect, state: &QueueListingPeekState) {
     };
     let header = Row::new(vec![Cell::from("key"), Cell::from("value")]).style(theme::muted());
 
-    // Compute per-row highlight styles when search has committed
-    // matches. The body's row coordinates align with `attrs` insertion
-    // order via `searchable_body` — see that helper for the cell-width
-    // contract.
     let highlight_styles: std::collections::HashMap<usize, Style> = state
         .search
         .as_ref()
@@ -158,9 +155,21 @@ fn render_attrs(f: &mut Frame<'_>, area: Rect, state: &QueueListingPeekState) {
         .map(|search| compute_row_highlights(attrs, search))
         .unwrap_or_default();
 
-    let rows = attrs.iter().enumerate().map(|(i, (k, v))| {
+    // The header takes the first row.
+    state.scroll.last_viewport_rows = area.height.saturating_sub(1) as usize;
+    if let Some(m) = state.search.as_mut().and_then(SearchState::take_reveal) {
+        state.scroll.scroll_to_visible(m.line_idx);
+    }
+    state.scroll.clamp_to_content(attrs.len());
+
+    let visible = attrs
+        .iter()
+        .enumerate()
+        .skip(state.scroll.offset)
+        .take(state.scroll.last_viewport_rows);
+    let rows = visible.map(|(i, (k, v))| {
         let style = highlight_styles.get(&i).copied().unwrap_or_default();
-        Row::new(vec![Cell::from(k.clone()), Cell::from(v.clone())]).style(style)
+        Row::new(vec![Cell::from(one_line(k)), Cell::from(one_line(v))]).style(style)
     });
 
     let table = Table::new(rows, [Constraint::Length(40), Constraint::Min(20)]).header(header);
@@ -171,11 +180,8 @@ fn compute_row_highlights(
     attrs: &std::collections::BTreeMap<String, String>,
     search: &SearchState,
 ) -> std::collections::HashMap<usize, Style> {
-    // `searchable_body` emits one logical line per attr in `attrs`
-    // insertion order. compute_matches returns MatchSpan with
-    // line_idx aligned to that ordering. So a MatchSpan with
-    // line_idx == row_index means "row N has a match"; the current
-    // match (if any) gets bold highlighting on top.
+    // Line `n` of `searchable_body` is row `n` of the table. The row of
+    // the current match is bold.
     let mut out = std::collections::HashMap::new();
     let current_line = search
         .current
@@ -235,7 +241,7 @@ mod tests {
         }
     }
 
-    fn render_to_string(width: u16, height: u16, state: &QueueListingPeekState) -> String {
+    fn render_to_string(width: u16, height: u16, state: &mut QueueListingPeekState) -> String {
         let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
         term.draw(|f| render_peek_modal(f, f.area(), state))
             .unwrap();
@@ -244,8 +250,8 @@ mod tests {
 
     #[test]
     fn renders_identity_immediately() {
-        let p = pending("ff-aaaa");
-        let out = render_to_string(80, 24, &p);
+        let mut p = pending("ff-aaaa");
+        let out = render_to_string(80, 24, &mut p);
         assert!(out.contains("ff-aaaa"));
         assert!(out.contains("a.parquet"));
         assert!(
@@ -268,7 +274,7 @@ mod tests {
             offset: 0,
             file_size: 1024,
         });
-        let out = render_to_string(80, 24, &p);
+        let out = render_to_string(80, 24, &mut p);
         assert!(out.contains("application/x-parquet"));
         assert!(out.contains("record.count"));
         assert!(out.contains("1000"));
@@ -279,12 +285,12 @@ mod tests {
     fn renders_error_chip() {
         // The full NiFi error message is now surfaced via the
         // status-line banner (`post_error` in handle_browser_payload),
-        // so the modal chip stays terse — just `[error]`. The body
-        // still shows "failed to fetch attributes — Esc to close"
+        // so the modal chip stays terse, just `[error]`. The body
+        // still shows "failed to fetch attributes, Esc to close"
         // for in-modal context.
         let mut p = pending("ff-aaaa");
         p.error = Some("404 The FlowFile is no longer in the active queue".into());
-        let out = render_to_string(80, 24, &p);
+        let out = render_to_string(80, 24, &mut p);
         assert!(out.contains("[error]"), "expected terse error chip:\n{out}");
         assert!(
             out.contains("failed to fetch attributes"),
@@ -294,8 +300,8 @@ mod tests {
 
     #[test]
     fn renders_terminal_too_small() {
-        let p = pending("ff-aaaa");
-        let out = render_to_string(40, 10, &p);
+        let mut p = pending("ff-aaaa");
+        let out = render_to_string(40, 10, &mut p);
         assert!(out.contains("terminal too small"));
     }
 
@@ -319,6 +325,7 @@ mod tests {
             current: Some(0),
             input_active: false,
             committed: true,
+            ..Default::default()
         });
 
         // Note: the buffer dump shows text, not styles. This assertion
@@ -326,7 +333,7 @@ mod tests {
         // that matched rows still render their content. Style verification
         // would require inspecting cell styles via term.backend().buffer()
         // which is brittle under layout changes.
-        let out = render_to_string(80, 24, &p);
+        let out = render_to_string(80, 24, &mut p);
         assert!(out.contains("filename"));
         assert!(out.contains("sensor.parquet"));
     }
@@ -343,9 +350,23 @@ mod tests {
             current: None,
             input_active: true,
             committed: false,
+            ..Default::default()
         });
 
-        let out = render_to_string(80, 24, &p);
+        let out = render_to_string(80, 24, &mut p);
         assert!(out.contains("/ abc"), "expected prompt overlay:\n{out}");
+    }
+
+    #[test]
+    fn attributes_below_the_fold_are_reachable() {
+        let mut p = pending("ff-aaaa");
+        p.attrs = Some(
+            (0..40)
+                .map(|i| (format!("attr.{i:02}"), format!("value-{i:02}")))
+                .collect(),
+        );
+        assert!(!render_to_string(80, 24, &mut p).contains("attr.39"));
+        p.scroll.jump_bottom(usize::MAX);
+        assert!(render_to_string(80, 24, &mut p).contains("attr.39"));
     }
 }

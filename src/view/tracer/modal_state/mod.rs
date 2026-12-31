@@ -6,7 +6,9 @@
 //! unchanged.
 
 use super::state::TracerState;
+use crate::client::tracer::ContentRender;
 use crate::widget::scroll::BidirectionalScrollState;
+use crate::widget::search::{MatchSpan, compute_line_matches};
 
 // ── Content viewer modal ──────────────────────────────────────────────────────
 
@@ -55,7 +57,7 @@ pub enum NotDiffableReason {
 #[derive(Debug, Clone, Default)]
 pub struct SideBuffer {
     pub loaded: Vec<u8>,
-    pub decoded: crate::client::tracer::ContentRender,
+    pub decoded: ContentRender,
     pub fully_loaded: bool,
     pub ceiling_hit: bool,
     pub in_flight: bool,
@@ -77,6 +79,114 @@ pub struct SideBuffer {
     /// has magic bytes; JSON pretty applies only to non-tabular
     /// UTF-8 content).
     pub in_flight_pretty: bool,
+    /// Set when the tabular decode or JSON pretty-print of this side has
+    /// finished, with or without success, so it never runs twice.
+    pub converted: bool,
+    /// Line offsets of `decoded`, built on first use. Change `decoded`
+    /// through `set_decoded` so this cannot go stale.
+    pub(crate) lines: std::cell::OnceCell<LineIndex>,
+}
+
+/// Line start offsets of a decoded body. The renderer looks up the rows on
+/// screen with it and never walks the whole text.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LineIndex {
+    schema: Vec<usize>,
+    body: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineKind {
+    Schema,
+    Separator,
+    Body,
+}
+
+const SCHEMA_SEPARATOR: &str = "-- schema --";
+
+impl SideBuffer {
+    fn set_decoded(&mut self, decoded: ContentRender) {
+        self.decoded = decoded;
+        self.lines = std::cell::OnceCell::new();
+    }
+
+    /// The decoded text as `(schema, body)`. Only tabular content has a
+    /// schema.
+    fn texts(&self) -> (Option<&str>, &str) {
+        match &self.decoded {
+            ContentRender::Text { text, .. } => (None, text),
+            ContentRender::Hex { first_4k } => (None, first_4k),
+            ContentRender::Empty => (None, ""),
+            ContentRender::Tabular {
+                schema_summary,
+                body,
+                ..
+            } => (Some(schema_summary), body),
+        }
+    }
+
+    fn line_index(&self) -> &LineIndex {
+        self.lines.get_or_init(|| {
+            let (schema, body) = self.texts();
+            LineIndex {
+                schema: line_starts(schema.unwrap_or_default()),
+                body: line_starts(body),
+            }
+        })
+    }
+
+    /// Number of body lines, without the schema block.
+    pub fn body_line_count(&self) -> usize {
+        self.line_index().body.len()
+    }
+
+    /// Number of rows this side renders as, at least 1.
+    pub fn line_count(&self) -> usize {
+        let index = self.line_index();
+        let schema = self.texts().0.map_or(0, |_| index.schema.len() + 1);
+        (schema + index.body.len()).max(1)
+    }
+
+    /// The rendered row at `idx`: schema rows, a separator, then the body.
+    pub fn line(&self, idx: usize) -> Option<(LineKind, &str)> {
+        let index = self.line_index();
+        let (schema, body) = self.texts();
+        let Some(schema) = schema else {
+            return Some((LineKind::Body, line_at(body, &index.body, idx)?));
+        };
+        match idx.checked_sub(index.schema.len()) {
+            None => Some((LineKind::Schema, line_at(schema, &index.schema, idx)?)),
+            Some(0) => Some((LineKind::Separator, SCHEMA_SEPARATOR)),
+            Some(n) => Some((LineKind::Body, line_at(body, &index.body, n - 1)?)),
+        }
+    }
+
+    /// Whether an off-thread job is still going to replace `decoded`.
+    pub fn is_converting(&self) -> bool {
+        self.in_flight_decode || self.in_flight_pretty
+    }
+}
+
+/// Offsets at which the lines of `text` start, split like `str::lines`.
+fn line_starts(text: &str) -> Vec<usize> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let after_breaks = text.match_indices('\n').map(|(i, _)| i + 1);
+    std::iter::once(0)
+        .chain(after_breaks.filter(|start| *start < text.len()))
+        .collect()
+}
+
+fn line_at<'a>(text: &'a str, starts: &[usize], idx: usize) -> Option<&'a str> {
+    let start = *starts.get(idx)?;
+    let end = starts.get(idx + 1).copied().unwrap_or(text.len());
+    let line = text.get(start..end)?;
+    Some(
+        line.strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(line),
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -88,7 +198,7 @@ pub struct DiffLine {
     /// Byte-range segments marking which parts of `text` differ from
     /// the paired counterpart line. Populated for `Delete`/`Insert`
     /// rows produced from a Replace op where N:M pairing matched
-    /// them 1:1 — lets the renderer dim the shared prefix/suffix
+    /// them 1:1, lets the renderer dim the shared prefix/suffix
     /// and emphasize only the actually-changed bytes (e.g. the
     /// `OK → ok` substring inside a 70-byte CSV row). `None` for
     /// Equal rows, hunk headers, and unpaired Delete/Insert rows.
@@ -118,7 +228,7 @@ pub struct DiffRender {
     pub hunks: Vec<HunkAnchor>,
     /// Line indices at which Ctrl+↓ / Ctrl+↑ ("next change") should
     /// land. A stop is the first line of every contiguous run of
-    /// non-Equal lines — plus the start of each new Delete in a
+    /// non-Equal lines, plus the start of each new Delete in a
     /// Replace block's interleaved pairs, so a CSV body with N
     /// changed rows yields N stops instead of a single hunk anchor.
     pub change_stops: Vec<u32>,
@@ -127,6 +237,7 @@ pub struct DiffRender {
 #[derive(Debug, Clone)]
 pub struct ContentModalState {
     pub event_id: i64,
+    pub cluster_node_id: Option<String>,
     pub header: ContentModalHeader,
     pub active_tab: ContentModalTab,
     /// Last non-Diff tab the user was on. Used by Save on Diff tab to
@@ -145,7 +256,7 @@ pub struct ContentModalState {
     /// Generation an in-flight `compute_diff_cache` was spawned with,
     /// or `None` when none is in flight. `take_pending_diff_compute`
     /// only spawns when this is `None` *or* points at an older
-    /// generation — preventing duplicate spawns per generation while
+    /// generation, preventing duplicate spawns per generation while
     /// still respawning when a fresh invalidation arrives mid-compute.
     pub diff_inflight_gen: Option<u64>,
     /// Combined vertical + horizontal scroll state. `scroll.vertical.offset`
@@ -162,7 +273,7 @@ pub struct ContentModalState {
 
 /// Byte size of a single streaming fetch chunk.
 ///
-/// 8 MiB — large enough that typical record-format flowfiles
+/// 8 MiB: large enough that typical record-format flowfiles
 /// (text / JSON / Parquet / Avro at the few-MiB scale produced by
 /// the integration fixture) load in a single round-trip, so the
 /// diff modal can decode and compare both sides without depending
@@ -171,12 +282,13 @@ pub struct ContentModalState {
 /// controls how those bytes are paged in.
 pub const MODAL_CHUNK_BYTES: usize = 8 * crate::bytes::MIB as usize;
 
-/// One pending fetch request — the reducer returns these instead of
+/// One pending fetch request: the reducer returns these instead of
 /// spawning directly so `AppState` code can route through the
 /// `tokio::spawn` wiring.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ModalFetchRequest {
     pub event_id: i64,
+    pub cluster_node_id: Option<String>,
     pub side: crate::client::ContentSide,
     pub offset: usize,
     pub len: usize,
@@ -223,6 +335,7 @@ pub fn open_content_modal(
 
     let mut modal = ContentModalState {
         event_id: detail.summary.event_id,
+        cluster_node_id: detail.summary.cluster_node_id.clone(),
         header,
         active_tab,
         last_nondiff_tab,
@@ -247,6 +360,7 @@ pub fn open_content_modal(
         buf.in_flight = true;
         fired.push(ModalFetchRequest {
             event_id,
+            cluster_node_id: modal.cluster_node_id.clone(),
             side,
             offset: 0,
             len: initial_len,
@@ -285,37 +399,10 @@ fn mime_pair_from_attributes(
     }
 }
 
-/// Apply a successfully-fetched chunk to the modal buffer.
+/// Append a fetched chunk to the side buffer and refresh its text.
 ///
-/// Drops chunks whose `event_id` doesn't match the currently-open
-/// modal (stale delivery after modal close or event change).
-///
-/// Uses `TracerCeilingConfig::default()` — `text` 4 MiB, `tabular`
-/// 64 MiB, `diff` 16 MiB. Test-only convenience wrapper; runtime
-/// callers must use `apply_modal_chunk_with_ceiling` so the user-
-/// configured ceilings are honored.
-pub fn apply_modal_chunk(
-    state: &mut TracerState,
-    event_id: i64,
-    side: crate::client::ContentSide,
-    offset: usize,
-    bytes: Vec<u8>,
-    eof: bool,
-    requested_len: usize,
-) {
-    apply_modal_chunk_with_ceiling(
-        state,
-        event_id,
-        side,
-        offset,
-        bytes,
-        eof,
-        requested_len,
-        &crate::config::TracerCeilingConfig::default(),
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
+/// Chunks for another event, or at an offset other than the end of the
+/// buffer, are late deliveries and are dropped.
 pub fn apply_modal_chunk_with_ceiling(
     state: &mut TracerState,
     event_id: i64,
@@ -323,7 +410,6 @@ pub fn apply_modal_chunk_with_ceiling(
     offset: usize,
     bytes: Vec<u8>,
     eof: bool,
-    _requested_len: usize,
     cfg: &crate::config::TracerCeilingConfig,
 ) {
     let Some(modal) = state.content_modal.as_mut() else {
@@ -359,36 +445,47 @@ pub fn apply_modal_chunk_with_ceiling(
             buf.fully_loaded = true;
         }
     }
-    // For tabular content (detected by magic bytes) we defer decode to
-    // fetch completion and run it off-thread via `spawn_blocking`.
-    // Text / Hex content stays synchronous on the cheap path
-    // (`classify_text_or_hex_no_pretty` — UTF-8 check + hex fallback,
-    // no JSON parse) so chunk arrivals don't block the UI thread
-    // reformatting an in-progress buffer. JSON pretty-print runs
-    // once off-thread when the side is fully loaded — see
-    // `take_pending_json_pretty`.
-    let is_tabular = crate::client::tracer::detect_tabular_format(&buf.loaded).is_some();
-    if is_tabular {
-        // Leave `decoded` as-is (Empty until the off-thread decode lands).
-        // The caller (state/mod.rs) will read `in_flight_decode` after this
-        // call and spawn the decode when `fully_loaded || ceiling_hit`.
-    } else {
-        buf.decoded = crate::client::tracer::classify_text_or_hex_no_pretty(buf.loaded.clone());
+    // Tabular content is decoded off-thread once the side is complete, and
+    // `decoded` stays empty until then. JSON shows as plain text until the
+    // off-thread pretty-print lands.
+    if crate::client::tracer::detect_tabular_format(&buf.loaded).is_none() {
+        append_text(buf, offset);
     }
     if eof && !buf.fully_loaded {
         buf.fully_loaded = true;
     }
-    invalidate_diff_cache(modal);
+    on_content_changed(modal);
 }
 
-/// Invalidate the modal's diff cache and bump its generation.
+/// Bring `decoded` up to date after bytes were added at `old_len`.
+/// Text only gets the new part checked and appended.
+fn append_text(buf: &mut SideBuffer, old_len: usize) {
+    let added = buf.loaded.get(old_len..).unwrap_or_default();
+    if let ContentRender::Text {
+        text,
+        pretty_printed: false,
+    } = &mut buf.decoded
+        && text.len() == old_len
+        && let Ok(added) = std::str::from_utf8(added)
+    {
+        text.push_str(added);
+        buf.lines = std::cell::OnceCell::new();
+        return;
+    }
+    let decoded = crate::client::tracer::classify_text_or_hex_no_pretty(buf.loaded.clone());
+    buf.set_decoded(decoded);
+}
+
+/// Drop what was derived from the old text: the diff cache and the search
+/// matches.
 ///
 /// Bumping the generation tells `take_pending_diff_compute` to respawn
 /// even if a previous compute is still in flight, and tells
 /// `apply_diff_cache_result` to drop the stale result when it lands.
-fn invalidate_diff_cache(modal: &mut ContentModalState) {
+fn on_content_changed(modal: &mut ContentModalState) {
     modal.diff_cache = None;
     modal.diff_generation = modal.diff_generation.wrapping_add(1);
+    refresh_search(modal);
 }
 
 /// Check whether the given side now needs an off-thread tabular decode.
@@ -397,7 +494,7 @@ fn invalidate_diff_cache(modal: &mut ContentModalState) {
 /// - the modal is open with a matching `event_id`
 /// - the side buffer has tabular magic bytes
 /// - the side is now fully loaded (EOF or ceiling hit)
-/// - no decode is already in flight for this side
+/// - this side was not decoded before and no decode is in flight
 ///
 /// Sets `in_flight_decode = true` on the buffer before returning so
 /// the caller can unconditionally spawn without a second check.
@@ -417,7 +514,7 @@ pub fn take_pending_tabular_decode(
     if !buf.fully_loaded && !buf.ceiling_hit {
         return None;
     }
-    if buf.in_flight_decode {
+    if buf.in_flight_decode || buf.converted {
         return None;
     }
     crate::client::tracer::detect_tabular_format(&buf.loaded)?;
@@ -434,7 +531,7 @@ pub fn apply_tabular_decode_result(
     state: &mut TracerState,
     event_id: i64,
     side: crate::client::ContentSide,
-    render: crate::client::tracer::ContentRender,
+    render: ContentRender,
 ) {
     let Some(modal) = state.content_modal.as_mut() else {
         return;
@@ -450,8 +547,9 @@ pub fn apply_tabular_decode_result(
         return;
     }
     buf.in_flight_decode = false;
-    buf.decoded = render;
-    invalidate_diff_cache(modal);
+    buf.converted = true;
+    buf.set_decoded(render);
+    on_content_changed(modal);
 }
 
 /// Mirror of [`take_pending_tabular_decode`] for JSON pretty-print.
@@ -462,7 +560,7 @@ pub fn apply_tabular_decode_result(
 ///   pretty-printing yet (`Text { pretty_printed: false }`)
 /// - the loaded bytes pass the cheap `looks_like_json` sniff
 /// - the side is now fully loaded (EOF or ceiling hit)
-/// - no pretty-print is already in flight for this side
+/// - no pretty-print of this side has run or is in flight
 ///
 /// Sets `in_flight_pretty = true` on the buffer before returning so
 /// the caller can unconditionally spawn without a second check.
@@ -482,12 +580,12 @@ pub fn take_pending_json_pretty(
     if !buf.fully_loaded && !buf.ceiling_hit {
         return None;
     }
-    if buf.in_flight_pretty {
+    if buf.in_flight_pretty || buf.converted {
         return None;
     }
     if !matches!(
         buf.decoded,
-        crate::client::tracer::ContentRender::Text {
+        ContentRender::Text {
             pretty_printed: false,
             ..
         }
@@ -528,12 +626,13 @@ pub fn apply_json_pretty_result(
         return;
     }
     buf.in_flight_pretty = false;
+    buf.converted = true;
     if let Some(text) = pretty {
-        buf.decoded = crate::client::tracer::ContentRender::Text {
+        buf.set_decoded(ContentRender::Text {
             text,
             pretty_printed: true,
-        };
-        invalidate_diff_cache(modal);
+        });
+        on_content_changed(modal);
     }
 }
 
@@ -579,7 +678,7 @@ pub fn content_modal_scroll_to(
         ContentModalTab::Output => crate::client::ContentSide::Output,
         // Diff is capped per `[tracer.ceiling] diff` (default 16 MiB);
         // both sides are loaded eagerly on modal open when Diff is the
-        // landing tab. No auto-stream here — ever.
+        // landing tab. No auto-stream here, ever.
         ContentModalTab::Diff => return Vec::new(),
     };
     let buf = match side {
@@ -590,15 +689,13 @@ pub fn content_modal_scroll_to(
         return Vec::new();
     }
 
-    // Resolve the per-side cap once. Used for both the room-remaining
-    // gate (replaces should_fire_next_chunk) and the chunk-length
-    // calculation below.
+    // The cap limits both whether to fetch and how much.
     let cap = match buf.effective_ceiling {
         Some(resolved) => resolved,
         None => provisional_ceiling(cfg),
     };
 
-    let line_count = decoded_line_count(&buf.decoded);
+    let line_count = buf.line_count();
     let viewport_bottom = modal
         .scroll
         .vertical
@@ -627,28 +724,15 @@ pub fn content_modal_scroll_to(
 
     vec![ModalFetchRequest {
         event_id: modal.event_id,
+        cluster_node_id: modal.cluster_node_id.clone(),
         side,
         offset: buf.loaded.len(),
         len,
     }]
 }
 
-fn decoded_line_count(render: &crate::client::tracer::ContentRender) -> usize {
-    use crate::client::tracer::ContentRender;
-    match render {
-        ContentRender::Text { text, .. } => text.lines().count().max(1),
-        ContentRender::Hex { first_4k } => first_4k.lines().count().max(1),
-        ContentRender::Empty => 1,
-        ContentRender::Tabular {
-            schema_summary,
-            body,
-            ..
-        } => schema_summary.lines().count() + 1 + body.lines().count(),
-    }
-}
-
 /// Total scrollable line count for the currently active tab of the modal.
-/// For Diff, counts `diff_cache.lines`; for Input/Output, counts `decoded_line_count`.
+/// For Diff, counts `diff_cache.lines`; for Input/Output, counts the rows of that side.
 /// Returns 0 when the modal is not open.
 pub fn content_modal_line_count(state: &TracerState) -> usize {
     let Some(modal) = state.content_modal.as_ref() else {
@@ -660,8 +744,8 @@ pub fn content_modal_line_count(state: &TracerState) -> usize {
             .as_ref()
             .map(|c| c.lines.len())
             .unwrap_or(0),
-        ContentModalTab::Input => decoded_line_count(&modal.input.decoded),
-        ContentModalTab::Output => decoded_line_count(&modal.output.decoded),
+        ContentModalTab::Input => modal.input.line_count(),
+        ContentModalTab::Output => modal.output.line_count(),
     }
 }
 
@@ -691,7 +775,7 @@ pub fn content_modal_scroll_by(
 
 /// Shift the horizontal-scroll offset by `delta` columns (positive =
 /// right, negative = left). Clamps at 0 on the left; no hard upper
-/// bound — the render layer clips whatever the terminal can show.
+/// bound. The render layer clips whatever the terminal can show.
 pub fn content_modal_scroll_horizontal_by(state: &mut TracerState, delta: isize) {
     let Some(modal) = state.content_modal.as_mut() else {
         return;
@@ -740,7 +824,16 @@ pub fn content_modal_scroll_to_match(
     let line = span.line_idx;
     let offset = modal.scroll.vertical.offset;
     let rows = modal.scroll.vertical.last_viewport_rows.max(1);
-    if line < offset || line >= offset + rows {
+    // Hunk headers take rows of their own on the Diff tab.
+    let headers = match (modal.active_tab, modal.diff_cache.as_ref()) {
+        (ContentModalTab::Diff, Some(cache)) => cache
+            .hunks
+            .iter()
+            .filter(|h| (offset..=line).contains(&(h.line_idx as usize)))
+            .count(),
+        _ => 0,
+    };
+    if line < offset || line + headers >= offset + rows {
         content_modal_scroll_to(state, line, cfg)
     } else {
         Vec::new()
@@ -785,8 +878,6 @@ pub fn resolve_diffable(
     output: &SideBuffer,
     cfg: &crate::config::TracerCeilingConfig,
 ) -> Diffable {
-    use crate::client::tracer::ContentRender;
-
     if !header.input_available {
         return Diffable::NotAvailable(NotDiffableReason::InputUnavailable);
     }
@@ -794,7 +885,7 @@ pub fn resolve_diffable(
         return Diffable::NotAvailable(NotDiffableReason::OutputUnavailable);
     }
 
-    // Tabular sides bypass the mime allowlist — the format tag is authoritative.
+    // Tabular sides bypass the mime allowlist. The format tag is authoritative.
     match (&input.decoded, &output.decoded) {
         (
             ContentRender::Tabular {
@@ -820,8 +911,14 @@ pub fn resolve_diffable(
             }
             return Diffable::Ok;
         }
+        (ContentRender::Tabular { .. }, ContentRender::Empty) if !output.fully_loaded => {
+            return Diffable::Pending;
+        }
+        (ContentRender::Empty, ContentRender::Tabular { .. }) if !input.fully_loaded => {
+            return Diffable::Pending;
+        }
         (ContentRender::Tabular { .. }, _) | (_, ContentRender::Tabular { .. }) => {
-            // One side tabular, the other not — mixed binary/text isn't diffable.
+            // One side tabular, the other not, mixed binary/text isn't diffable.
             return Diffable::NotAvailable(NotDiffableReason::MimeMismatch);
         }
         _ => {} // Fall through to existing mime/size checks for non-Tabular pairs.
@@ -836,7 +933,7 @@ pub fn resolve_diffable(
                 if input.loaded.is_empty() || output.loaded.is_empty() =>
             {
                 if !input.fully_loaded || !output.fully_loaded {
-                    // At least one side is empty but not yet fully loaded —
+                    // At least one side is empty but not yet fully loaded,
                     // wait for the fetch to complete before deciding.
                     return Diffable::Pending;
                 }
@@ -875,11 +972,20 @@ pub fn resolve_diffable(
 /// Number of context lines to surround each change group with.
 const DIFF_CONTEXT_LINES: usize = 3;
 
-/// Compute the unified-diff cache for `(input, output)`. Line-based.
+/// Time limit for one diff. When it runs out, the rest is reported as
+/// replaced, so the result is still complete but coarser.
+const DIFF_BUDGET: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Longest line that gets a character-level diff. Its cost grows with the
+/// square of the line length.
+const MAX_INLINE_DIFF_BYTES: usize = 4 * crate::bytes::KIB as usize;
+
+/// Compute the unified-diff cache for `(input, output)`. Line-based, and
+/// limited to `DIFF_BUDGET`.
 ///
 /// For `Replace` ops (block of N old lines becoming M new lines), the
 /// `-` and `+` lines are **interleaved pairwise** so each changed
-/// position reads as `-old / +new` adjacent — much easier to scan than
+/// position reads as `-old / +new` adjacent, much easier to scan than
 /// "all deletes followed by all inserts" when many or every line of a
 /// CSV / table-like body has changed. When `N != M`, leftover lines
 /// from the longer side are appended after the paired block.
@@ -888,6 +994,15 @@ pub fn compute_diff_cache(
     output: &str,
     cfg: &crate::config::TracerCeilingConfig,
 ) -> DiffRender {
+    compute_diff_within(input, output, cfg, DIFF_BUDGET)
+}
+
+fn compute_diff_within(
+    input: &str,
+    output: &str,
+    cfg: &crate::config::TracerCeilingConfig,
+    budget: std::time::Duration,
+) -> DiffRender {
     // Defensive: honour the configured cap even if resolve_diffable was
     // bypassed or stale. Return an empty render for oversized input.
     if let Some(cap) = cfg.diff
@@ -895,7 +1010,10 @@ pub fn compute_diff_cache(
     {
         return DiffRender::default();
     }
-    let diff = similar::TextDiff::from_lines(input, output);
+    let deadline = std::time::Instant::now() + budget;
+    let diff = similar::TextDiff::configure()
+        .deadline(deadline)
+        .diff_lines(input, output);
     // Pre-split both bodies so we can index by line number for the
     // interleave path. `split_inclusive('\n')` keeps the trailing
     // newline, matching `iter_changes` text content; we strip it
@@ -983,7 +1101,7 @@ pub fn compute_diff_cache(
                             (Some(o), Some(n)) => {
                                 let trimmed_old = strip_trailing_newline(o);
                                 let trimmed_new = strip_trailing_newline(n);
-                                compute_inline_segments(trimmed_old, trimmed_new)
+                                compute_inline_segments(trimmed_old, trimmed_new, deadline)
                             }
                             _ => (None, None),
                         };
@@ -1067,7 +1185,7 @@ fn compute_change_stops(lines: &[DiffLine]) -> Vec<u32> {
     stops
 }
 
-/// Trim a single trailing `\n` — the counterpart to
+/// Trim a single trailing `\n`. The counterpart to
 /// `split_inclusive('\n')` for char-level inline diffs that should
 /// not treat the newline itself as a differing byte.
 fn strip_trailing_newline(s: &str) -> &str {
@@ -1080,21 +1198,26 @@ fn strip_trailing_newline(s: &str) -> &str {
 /// from the paired counterpart. Segments cover the full text (no
 /// gaps) so the renderer can walk them without the original string.
 ///
-/// Returns `(None, None)` when the two lines are byte-identical — the
-/// caller has no reason to apply inline highlighting in that case
-/// (and won't, since a Replace op with identical lines shouldn't
-/// arise from a line-diff in the first place).
+/// Returns `(None, None)`, meaning the whole line is shown as changed,
+/// when the lines are equal, longer than `MAX_INLINE_DIFF_BYTES`, or the
+/// deadline has passed.
 fn compute_inline_segments(
     old: &str,
     new: &str,
+    deadline: std::time::Instant,
 ) -> (Option<Vec<InlineSegment>>, Option<Vec<InlineSegment>>) {
-    if old == new {
+    if old == new
+        || old.len().max(new.len()) > MAX_INLINE_DIFF_BYTES
+        || std::time::Instant::now() >= deadline
+    {
         return (None, None);
     }
     // Char-level diff. Byte offsets are derived via `char_indices()`
     // so the returned segments index into the original &str correctly
     // even for multi-byte UTF-8.
-    let diff = similar::TextDiff::from_chars(old, new);
+    let diff = similar::TextDiff::configure()
+        .deadline(deadline)
+        .diff_chars(old, new);
     let old_char_boundaries = char_byte_boundaries(old);
     let new_char_boundaries = char_byte_boundaries(new);
 
@@ -1218,6 +1341,8 @@ fn make_diff_line(
 /// - `Diffable::Ok` (both sides loaded, mime-compatible, under the cap)
 /// - `diff_cache` is `None` (was invalidated or never built)
 /// - no compute is already in flight for the **current** generation
+/// - no decode or pretty-print is pending, since its result would replace
+///   the text and make the diff useless
 ///
 /// The generation token lets stale results (from a compute that was
 /// in flight when an invalidation arrived) be discarded by
@@ -1225,15 +1350,20 @@ fn make_diff_line(
 ///
 /// Designed to be called from any reducer that may have just mutated
 /// `modal.input` or `modal.output` (chunk arrival, pretty-print
-/// arrival, tabular decode arrival). Independent of `modal.active_tab`
-/// — users typically open on Input/Output and switch to Diff *after*
+/// arrival, tabular decode arrival). Independent of `modal.active_tab`,
+/// users typically open on Input/Output and switch to Diff *after*
 /// both chunks have already loaded.
 pub fn take_pending_diff_compute(
     modal: &mut ContentModalState,
     cfg: &crate::config::TracerCeilingConfig,
 ) -> Option<(u64, String, String)> {
-    modal.diffable = resolve_diffable(&modal.header, &modal.input, &modal.output, cfg);
-    if modal.diffable != Diffable::Ok {
+    let converting = modal.input.is_converting() || modal.output.is_converting();
+    modal.diffable = match resolve_diffable(&modal.header, &modal.input, &modal.output, cfg) {
+        // The formats are only known after the decode.
+        Diffable::NotAvailable(NotDiffableReason::MimeMismatch) if converting => Diffable::Pending,
+        resolved => resolved,
+    };
+    if modal.diffable != Diffable::Ok || converting {
         return None;
     }
     if modal.diff_cache.is_some() {
@@ -1273,10 +1403,13 @@ pub fn apply_diff_cache_result(
     }
     modal.diff_inflight_gen = None;
     modal.diff_cache = Some(cache);
+    if modal.active_tab == ContentModalTab::Diff {
+        refresh_search(modal);
+    }
 }
 
 /// Pick the text to feed into the line-based diff for a side. Prefers
-/// the already-classified `ContentRender` variant over the raw bytes —
+/// the already-classified `ContentRender` variant over the raw bytes,
 /// `Text` carries pretty-printed JSON (single-line diff would be
 /// unreadable), and `Tabular` carries JSON-Lines rows (one record per
 /// line, ideal for line-based diffing). `Hex` and `Empty` are never
@@ -1284,10 +1417,10 @@ pub fn apply_diff_cache_result(
 /// text-typed or tabular-typed MIME pairs.
 fn side_diff_text(buf: &SideBuffer) -> String {
     match &buf.decoded {
-        crate::client::tracer::ContentRender::Text { text, .. } => text.clone(),
-        crate::client::tracer::ContentRender::Tabular { body, .. } => body.clone(),
-        crate::client::tracer::ContentRender::Hex { first_4k } => first_4k.clone(),
-        crate::client::tracer::ContentRender::Empty => String::new(),
+        ContentRender::Text { text, .. } => text.clone(),
+        ContentRender::Tabular { body, .. } => body.clone(),
+        ContentRender::Hex { first_4k } => first_4k.clone(),
+        ContentRender::Empty => String::new(),
     }
 }
 
@@ -1327,6 +1460,7 @@ pub fn switch_content_modal_tab(
         buf.in_flight = true;
         fired.push(ModalFetchRequest {
             event_id,
+            cluster_node_id: modal.cluster_node_id.clone(),
             side,
             offset: 0,
             len: initial_len,
@@ -1415,101 +1549,55 @@ pub fn content_modal_copy_text(state: &TracerState) -> Option<String> {
 
 // ── Content modal search helpers ──────────────────────────────────────────────
 
-/// Return the plain-text body for the active tab, used as the search corpus.
-/// Returns an empty string when the modal is not open or the tab has no text.
-fn content_modal_search_body(modal: &ContentModalState) -> String {
-    use crate::client::tracer::ContentRender;
-    match modal.active_tab {
-        ContentModalTab::Input => match &modal.input.decoded {
-            ContentRender::Text { text, .. } => text.clone(),
-            ContentRender::Hex { first_4k } => first_4k.clone(),
-            ContentRender::Empty => String::new(),
-            ContentRender::Tabular {
-                schema_summary,
-                body,
-                ..
-            } => format!("{}\n-- schema --\n{}", schema_summary, body),
-        },
-        ContentModalTab::Output => match &modal.output.decoded {
-            ContentRender::Text { text, .. } => text.clone(),
-            ContentRender::Hex { first_4k } => first_4k.clone(),
-            ContentRender::Empty => String::new(),
-            ContentRender::Tabular {
-                schema_summary,
-                body,
-                ..
-            } => format!("{}\n-- schema --\n{}", schema_summary, body),
-        },
+/// Matches for `query` in the active tab, with the line numbers the
+/// renderer uses.
+fn find_matches(modal: &ContentModalState, query: &str) -> Vec<MatchSpan> {
+    let side = match modal.active_tab {
+        ContentModalTab::Input => &modal.input,
+        ContentModalTab::Output => &modal.output,
         ContentModalTab::Diff => {
-            if let Some(cache) = &modal.diff_cache {
-                cache
-                    .lines
-                    .iter()
-                    .map(|l| l.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            } else {
-                String::new()
-            }
+            let lines = modal.diff_cache.iter().flat_map(|c| &c.lines);
+            return compute_line_matches(lines.map(|l| l.text.as_str()), query);
         }
+    };
+    let lines = (0..side.line_count()).map_while(|i| side.line(i));
+    compute_line_matches(lines.map(|(_, text)| text), query)
+}
+
+/// Search again after the text of the active tab changed.
+fn refresh_search(modal: &mut ContentModalState) {
+    if let Some(mut search) = modal.search.take() {
+        search.refresh_matches(find_matches(modal, &search.query));
+        modal.search = Some(search);
     }
 }
 
-/// Append a character to the live modal search query and recompute matches.
-/// No-op if the modal is not open or search input is not active.
+/// Change the query while it is being typed and search again. No-op when
+/// no search prompt is open.
+fn edit_search(state: &mut TracerState, edit: impl FnOnce(&mut String)) {
+    let Some(modal) = state.content_modal.as_mut() else {
+        return;
+    };
+    let Some(mut search) = modal.search.take() else {
+        return;
+    };
+    if search.input_active {
+        edit(&mut search.query);
+        search.set_matches(find_matches(modal, &search.query));
+    }
+    modal.search = Some(search);
+}
+
+/// Append a character to the search query.
 pub fn content_modal_search_push(state: &mut TracerState, ch: char) {
-    // Check preconditions before taking any borrow.
-    {
-        let Some(modal) = state.content_modal.as_ref() else {
-            return;
-        };
-        let Some(search) = modal.search.as_ref() else {
-            return;
-        };
-        if !search.input_active {
-            return;
-        }
-    }
-    // Compute the body while we only have an immutable borrow.
-    let body = content_modal_search_body(state.content_modal.as_ref().unwrap());
-    // Now mutate.
-    let modal = state.content_modal.as_mut().unwrap();
-    let search = modal.search.as_mut().unwrap();
-    search.query.push(ch);
-    search.matches = crate::widget::search::compute_matches(&body, &search.query);
-    search.current = if search.matches.is_empty() {
-        None
-    } else {
-        Some(0)
-    };
+    edit_search(state, |query| query.push(ch));
 }
 
-/// Remove the last character from the live modal search query and recompute matches.
-/// No-op if the modal is not open or search input is not active.
+/// Remove the last character from the search query.
 pub fn content_modal_search_pop(state: &mut TracerState) {
-    // Check preconditions before taking any borrow.
-    {
-        let Some(modal) = state.content_modal.as_ref() else {
-            return;
-        };
-        let Some(search) = modal.search.as_ref() else {
-            return;
-        };
-        if !search.input_active {
-            return;
-        }
-    }
-    // Compute body with immutable borrow, then mutate.
-    let body = content_modal_search_body(state.content_modal.as_ref().unwrap());
-    let modal = state.content_modal.as_mut().unwrap();
-    let search = modal.search.as_mut().unwrap();
-    search.query.pop();
-    search.matches = crate::widget::search::compute_matches(&body, &search.query);
-    search.current = if search.matches.is_empty() {
-        None
-    } else {
-        Some(0)
-    };
+    edit_search(state, |query| {
+        query.pop();
+    });
 }
 
 /// Commit the current query. If the query is empty, closes search. Otherwise
@@ -1527,9 +1615,6 @@ pub fn content_modal_search_commit(state: &mut TracerState) {
     }
     search.input_active = false;
     search.committed = true;
-    if search.current.is_none() && !search.matches.is_empty() {
-        search.current = Some(0);
-    }
 }
 
 /// Cancel search and clear all search state from the modal.
@@ -1544,7 +1629,7 @@ pub fn content_modal_search_cancel(state: &mut TracerState) {
 // ---------------------------------------------------------------------------
 
 /// Resolve the per-side ceiling once enough bytes have landed to
-/// sniff the format. Idempotent — returns early if already resolved.
+/// sniff the format. Idempotent, returns early if already resolved.
 ///
 /// Called by the modal reducer after each chunk append; the first
 /// call decides whether `cfg.text` or `cfg.tabular` applies, based
@@ -1574,24 +1659,5 @@ pub fn provisional_ceiling(cfg: &crate::config::TracerCeilingConfig) -> Option<u
     }
 }
 
-/// Returns `true` iff there is still budget for fetching another chunk
-/// on this side, given the per-side resolved ceiling (or the provisional
-/// `max(text, tabular)` ceiling if not yet resolved).
-///
-/// `effective_ceiling = Some(None)` means "decided: unbounded" and
-/// `effective_ceiling = None` means "not decided yet". Both cases use
-/// the appropriate path via the `match` before falling back to
-/// `provisional_ceiling` — `Option::flatten` would conflate the two.
-pub fn should_fire_next_chunk(side: &SideBuffer, cfg: &crate::config::TracerCeilingConfig) -> bool {
-    let cap = match side.effective_ceiling {
-        Some(resolved) => resolved,       // decided (Some=cap, None=unbounded)
-        None => provisional_ceiling(cfg), // not decided yet → provisional max
-    };
-    match cap {
-        None => true,                     // unbounded
-        Some(c) => side.loaded.len() < c, // room remains
-    }
-}
-
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

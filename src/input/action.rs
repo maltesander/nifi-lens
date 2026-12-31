@@ -169,8 +169,8 @@ impl Verb for AppAction {
             Self::ContextSwitcher => Chord::shift(KeyCode::Char('K')),
             Self::FuzzyFind => Chord::shift(KeyCode::Char('F')),
             Self::Goto => Chord::simple(KeyCode::Char('g')),
-            Self::Paste => Chord::simple(KeyCode::Char('v')),
-            Self::Cut => Chord::simple(KeyCode::Char('x')),
+            Self::Paste => Chord::ctrl(KeyCode::Char('v')),
+            Self::Cut => Chord::ctrl(KeyCode::Char('x')),
         }
     }
     fn label(self) -> &'static str {
@@ -352,8 +352,8 @@ mod tests {
             Chord::shift(KeyCode::Char('F'))
         );
         assert_eq!(AppAction::Goto.chord(), Chord::simple(KeyCode::Char('g')));
-        assert_eq!(AppAction::Paste.chord(), Chord::simple(KeyCode::Char('v')));
-        assert_eq!(AppAction::Cut.chord(), Chord::simple(KeyCode::Char('x')));
+        assert_eq!(AppAction::Paste.chord(), Chord::ctrl(KeyCode::Char('v')));
+        assert_eq!(AppAction::Cut.chord(), Chord::ctrl(KeyCode::Char('x')));
     }
 
     #[test]
@@ -367,28 +367,5 @@ mod tests {
         assert!(all.contains(&AppAction::Goto));
         assert!(all.contains(&AppAction::Paste));
         assert!(all.contains(&AppAction::Cut));
-    }
-
-    #[test]
-    fn fuzzy_find_chord_is_shift_f() {
-        assert_eq!(
-            AppAction::FuzzyFind.chord(),
-            Chord::shift(KeyCode::Char('F'))
-        );
-    }
-
-    #[test]
-    fn goto_chord_is_bare_g() {
-        assert_eq!(AppAction::Goto.chord(), Chord::simple(KeyCode::Char('g')));
-    }
-
-    #[test]
-    fn paste_chord_is_v() {
-        assert_eq!(AppAction::Paste.chord(), Chord::simple(KeyCode::Char('v')));
-    }
-
-    #[test]
-    fn cut_chord_is_x() {
-        assert_eq!(AppAction::Cut.chord(), Chord::simple(KeyCode::Char('x')));
     }
 }

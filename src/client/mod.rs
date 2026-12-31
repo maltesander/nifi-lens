@@ -1,6 +1,6 @@
 //! High-level NiFi client wrapper used by nifi-lens.
 //!
-//! The wrapper owns a `nifi_rust_client::dynamic::DynamicClient`, the
+//! The wrapper owns a `nifi_rust_client::NifiClient`, the
 //! originating context's name, and the version that the library detected at
 //! login time. The wrapped client is exposed via `Deref` so callers can write
 //! `client.flow().get_about_info()` without an explicit accessor.
@@ -20,10 +20,11 @@ pub mod tls_cert;
 pub mod tracer;
 pub mod version_control;
 
-use std::ops::{Deref, DerefMut};
+use std::ops::Deref;
+use std::sync::Arc;
 
+use nifi_rust_client::NifiClient as ApiClient;
 use nifi_rust_client::NifiError;
-use nifi_rust_client::dynamic::DynamicClient;
 use semver::Version;
 
 use crate::config::{ResolvedAuth, ResolvedContext};
@@ -49,13 +50,13 @@ pub(crate) fn classify_or_fallback(
 ) -> NifiLensError {
     if let Some(nifi_err) = source.downcast_ref::<NifiError>() {
         match nifi_err {
-            NifiError::UnsupportedVersion { detected } => {
-                return NifiLensError::UnsupportedNifiVersion {
+            NifiError::InvalidCertificate { .. } => {
+                return NifiLensError::CertificateUnusable {
                     context: context.to_string(),
-                    detected: detected.clone(),
+                    source,
                 };
             }
-            NifiError::InvalidCertificate { .. } => {
+            NifiError::Http { .. } if is_certificate_rejection(nifi_err) => {
                 return NifiLensError::TlsCertInvalid {
                     context: context.to_string(),
                     source,
@@ -72,8 +73,28 @@ pub(crate) fn classify_or_fallback(
     fallback(source)
 }
 
+/// True when the TLS handshake failed because the certificate of the server was
+/// not accepted.
+fn is_certificate_rejection(err: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current = Some(err);
+    while let Some(err) = current {
+        if let Some(rustls::Error::InvalidCertificate(_)) = err.downcast_ref() {
+            return true;
+        }
+        // `io::Error::source` skips the error that it wraps, so look inside.
+        let wrapped = err
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref);
+        current = match wrapped {
+            Some(inner) => Some(inner),
+            None => err.source(),
+        };
+    }
+    false
+}
+
 fn collect_queues(
-    snapshot: &nifi_rust_client::dynamic::types::ProcessGroupStatusSnapshotDto,
+    snapshot: &nifi_rust_client::types::ProcessGroupStatusSnapshotDto,
     out: &mut Vec<QueueSnapshot>,
 ) {
     if let Some(conns) = snapshot.connection_status_snapshots.as_ref() {
@@ -105,11 +126,16 @@ fn collect_queues(
     }
 }
 
-/// Thin wrapper around `nifi_rust_client::dynamic::DynamicClient`.
+/// Thin wrapper around `nifi_rust_client::NifiClient`.
 ///
 /// Exposed via `Deref` so callers can invoke any NiFi API method directly.
+///
+/// Cloning is cheap. Workers clone the client out of the shared `RwLock`
+/// before they send a request, so a server that does not answer never blocks a
+/// context switch.
+#[derive(Clone)]
 pub struct NifiClient {
-    inner: DynamicClient,
+    inner: Arc<ApiClient>,
     context_name: String,
     detected_version: Version,
     base_url: String,
@@ -117,7 +143,7 @@ pub struct NifiClient {
 
 impl std::fmt::Debug for NifiClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // DynamicClient does not implement Debug; we emit just the fields we own.
+        // We emit just the fields we own.
         f.debug_struct("NifiClient")
             .field("context_name", &self.context_name)
             .field("detected_version", &self.detected_version)
@@ -126,15 +152,9 @@ impl std::fmt::Debug for NifiClient {
 }
 
 impl Deref for NifiClient {
-    type Target = DynamicClient;
+    type Target = ApiClient;
     fn deref(&self) -> &Self::Target {
         &self.inner
-    }
-}
-
-impl DerefMut for NifiClient {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner
     }
 }
 
@@ -145,12 +165,12 @@ impl NifiClient {
     /// `NifiClient::connect` so that authentication and version detection run.
     #[cfg(test)]
     pub(crate) fn from_parts(
-        inner: DynamicClient,
+        inner: ApiClient,
         context_name: impl Into<String>,
         detected_version: Version,
     ) -> Self {
         Self {
-            inner,
+            inner: Arc::new(inner),
             context_name: context_name.into(),
             detected_version,
             base_url: "https://test:8443".to_string(),
@@ -161,15 +181,15 @@ impl NifiClient {
     pub async fn connect(ctx: &ResolvedContext) -> Result<Self, NifiLensError> {
         tracing::debug!(context = %ctx.name, url = %ctx.url, "connecting");
 
-        let inner = build::build_dynamic_client(ctx)?;
+        let inner = build::build_client(ctx)?;
 
         // Authenticate and detect the NiFi server version.
         //
-        // - Password auth: DynamicClient::login() authenticates AND detects
-        //   the version in one step.
-        // - Token auth: install the pre-obtained JWT, then detect version
-        //   explicitly (set_token does not trigger version detection).
-        // - mTLS: the TLS handshake already authenticated; just detect version.
+        // - Password auth: log in.
+        // - Token auth: install the pre-obtained JWT.
+        // - mTLS: the TLS handshake already authenticated.
+        //
+        // Reading the version then checks that the credentials work.
         match &ctx.auth {
             ResolvedAuth::Password { username, password } => {
                 inner.login(username, password).await.map_err(|err| {
@@ -182,43 +202,22 @@ impl NifiClient {
                 })?;
             }
             ResolvedAuth::Token { token } => {
-                inner.inner().set_token(token.clone()).await;
-                inner.detect_version().await.map_err(|err| {
-                    classify_or_fallback(&ctx.name, Box::new(err), |source| {
-                        NifiLensError::LoginFailed {
-                            context: ctx.name.clone(),
-                            source,
-                        }
-                    })
-                })?;
+                inner.set_token(token.clone()).await;
             }
-            ResolvedAuth::Mtls { .. } => {
-                inner.detect_version().await.map_err(|err| {
-                    classify_or_fallback(&ctx.name, Box::new(err), |source| {
-                        NifiLensError::LoginFailed {
-                            context: ctx.name.clone(),
-                            source,
-                        }
-                    })
-                })?;
-            }
+            ResolvedAuth::Mtls { .. } => {}
         }
 
-        let detected =
-            inner
-                .detected_version()
-                .ok_or_else(|| NifiLensError::VersionDetectionMissing {
+        let detected_version = inner.server_version().await.map_err(|err| {
+            classify_or_fallback(&ctx.name, Box::new(err), |source| {
+                NifiLensError::LoginFailed {
                     context: ctx.name.clone(),
-                })?;
-        let version_str = detected.to_string();
-        let detected_version =
-            Version::parse(&version_str).map_err(|err| NifiLensError::LoginFailed {
-                context: ctx.name.clone(),
-                source: Box::new(err),
-            })?;
+                    source,
+                }
+            })
+        })?;
 
         Ok(Self {
-            inner,
+            inner: Arc::new(inner),
             context_name: ctx.name.clone(),
             detected_version,
             base_url: ctx.url.clone(),
@@ -234,6 +233,26 @@ impl NifiClient {
     /// The detected NiFi server version, established at `connect` time.
     pub fn detected_version(&self) -> &Version {
         &self.detected_version
+    }
+
+    /// Ids of all connected cluster nodes. Empty for a standalone NiFi, and when
+    /// the cluster cannot be read.
+    pub async fn connected_node_ids(&self) -> Vec<String> {
+        match self.inner.controller().get_cluster().await {
+            Ok(cluster) => cluster
+                .nodes
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|node| node.status.as_deref() == Some("CONNECTED"))
+                .filter_map(|node| node.node_id)
+                .collect(),
+            // The answer of a standalone NiFi.
+            Err(NifiError::Conflict { .. }) => Vec::new(),
+            Err(err) => {
+                tracing::warn!(context = %self.context_name, error = %err, "cannot read the cluster nodes");
+                Vec::new()
+            }
+        }
     }
 
     /// The cluster's base URL (the value passed via `[[contexts]] url = "..."`).
@@ -454,7 +473,7 @@ impl ControllerStatusSnapshot {
     /// Build a snapshot from the raw `ControllerStatusDto`. Pure; no I/O.
     /// All fields are read defensively because every field on the DTO is
     /// `Option<i32>` / `Option<i64>`.
-    pub fn from_dto(dto: &nifi_rust_client::dynamic::types::ControllerStatusDto) -> Self {
+    pub fn from_dto(dto: &nifi_rust_client::types::ControllerStatusDto) -> Self {
         Self {
             running: dto.running_count.unwrap_or(0).max(0) as u32,
             stopped: dto.stopped_count.unwrap_or(0).max(0) as u32,
@@ -519,7 +538,7 @@ pub struct RemoteProcessGroupCounts {
 ///
 /// `connections` is sorted descending by `fill_percent` for the Overview
 /// leaderboard; `nodes` is the flat arena-ready DFS walk the Browser tab
-/// rebuilds its tree from (the central-cluster-store refactor —
+/// rebuilds its tree from (the central-cluster-store refactor,
 /// Browser no longer fetches the recursive status itself).
 #[derive(Debug, Clone, Default)]
 pub struct RootPgStatusSnapshot {
@@ -540,7 +559,7 @@ pub struct RootPgStatusSnapshot {
     /// subtree). Empty / missing ids are skipped. `ClusterStore` reads
     /// this to drive the connections-by-PG fetcher.
     pub process_group_ids: Vec<String>,
-    /// Flat arena-ready node list — one `RawNode` per PG / processor /
+    /// Flat arena-ready node list, one `RawNode` per PG / processor /
     /// connection / port in DFS order, same shape the old
     /// `browser_tree` fan-out produced. Does NOT include controller
     /// services (those are attached by the Browser reducer from the
@@ -553,9 +572,7 @@ pub struct RootPgStatusSnapshot {
 impl RootPgStatusSnapshot {
     /// Build a snapshot from the recursive aggregate snapshot returned by
     /// `flow().get_process_group_status("root", recursive=true)`. Pure; no I/O.
-    pub fn from_aggregate(
-        agg: &nifi_rust_client::dynamic::types::ProcessGroupStatusSnapshotDto,
-    ) -> Self {
+    pub fn from_aggregate(agg: &nifi_rust_client::types::ProcessGroupStatusSnapshotDto) -> Self {
         let mut snap = Self {
             flow_files_queued: agg.flow_files_queued.unwrap_or(0).max(0) as u32,
             bytes_queued: agg.bytes_queued.unwrap_or(0).max(0) as u64,
@@ -563,7 +580,7 @@ impl RootPgStatusSnapshot {
         };
         collect_queues(agg, &mut snap.connections);
         snap.connections
-            .sort_by(|a, b| b.fill_percent.cmp(&a.fill_percent));
+            .sort_by_key(|q| std::cmp::Reverse(q.fill_percent));
         collect_counts(agg, &mut snap);
         collect_pg_ids(agg, &mut snap.process_group_ids);
         crate::client::browser::walk_pg_nodes(agg, None, &mut snap.nodes);
@@ -580,7 +597,7 @@ impl RootPgStatusSnapshot {
 
 /// Walks the PG tree and tallies PGs, ports, and processors per state into `out`.
 fn collect_counts(
-    snapshot: &nifi_rust_client::dynamic::types::ProcessGroupStatusSnapshotDto,
+    snapshot: &nifi_rust_client::types::ProcessGroupStatusSnapshotDto,
     out: &mut RootPgStatusSnapshot,
 ) {
     out.process_group_count += 1;
@@ -596,14 +613,19 @@ fn collect_counts(
             let Some(snap) = entity.processor_status_snapshot.as_ref() else {
                 continue;
             };
-            // `from_wire` is case-insensitive — NiFi's recursive status endpoint
+            // `from_wire` is case-insensitive: NiFi's recursive status endpoint
             // emits title-case while the component endpoint emits uppercase.
-            match snap.run_status.as_deref().map(ProcessorStatus::from_wire) {
+            match snap
+                .run_status
+                .as_ref()
+                .map(|v| v.as_str())
+                .map(ProcessorStatus::from_wire)
+            {
                 Some(ProcessorStatus::Running) => out.processors.running += 1,
                 Some(ProcessorStatus::Stopped) => out.processors.stopped += 1,
                 Some(ProcessorStatus::Invalid) => out.processors.invalid += 1,
                 Some(ProcessorStatus::Disabled) => out.processors.disabled += 1,
-                // Validating / Unknown / None: silently drop (matches legacy behavior).
+                // Validating / Unknown / None: silently drop.
                 Some(ProcessorStatus::Validating | ProcessorStatus::Unknown) | None => {}
             }
         }
@@ -640,7 +662,7 @@ fn collect_counts(
 /// Root is emitted first, then each subtree in order. Consumed by
 /// `RootPgStatusSnapshot::from_aggregate` to populate `process_group_ids`.
 fn collect_pg_ids(
-    snapshot: &nifi_rust_client::dynamic::types::ProcessGroupStatusSnapshotDto,
+    snapshot: &nifi_rust_client::types::ProcessGroupStatusSnapshotDto,
     out: &mut Vec<String>,
 ) {
     if let Some(id) = snapshot.id.as_deref()
@@ -756,9 +778,7 @@ impl ControllerServiceCounts {
     }
 
     /// Tally the listing into per-state buckets. Pure; no I/O.
-    pub fn from_listing(
-        listing: &nifi_rust_client::dynamic::types::ControllerServicesEntity,
-    ) -> Self {
+    pub fn from_listing(listing: &nifi_rust_client::types::ControllerServicesEntity) -> Self {
         use crate::client::status::ControllerServiceState;
         let mut out = Self::default();
         let Some(items) = listing.controller_services.as_ref() else {
@@ -768,20 +788,25 @@ impl ControllerServiceCounts {
             let Some(c) = entity.component.as_ref() else {
                 continue;
             };
-            // `validation_status` has no typed enum — only "INVALID" matters here,
+            // `validation_status` has no typed enum, only "INVALID" matters here,
             // so a case-insensitive string check is the right shape. State branch
             // routes through the typed enum.
             let validation_invalid = c
                 .validation_status
-                .as_deref()
+                .as_ref()
+                .map(|v| v.as_str())
                 .is_some_and(|s| s.eq_ignore_ascii_case("INVALID"));
-            let state = c.state.as_deref().map(ControllerServiceState::from_wire);
+            let state = c
+                .state
+                .as_ref()
+                .map(|v| v.as_str())
+                .map(ControllerServiceState::from_wire);
             if validation_invalid {
                 out.invalid += 1;
             } else if matches!(state, Some(ControllerServiceState::Enabled)) {
                 out.enabled += 1;
             } else {
-                // Disabled, Enabling, Disabling, Invalid, Unknown, missing — all collapse.
+                // Disabled, Enabling, Disabling, Invalid, Unknown, missing: all collapse.
                 out.disabled += 1;
             }
         }
@@ -814,11 +839,9 @@ pub struct ControllerServicesSnapshot {
 impl ControllerServicesSnapshot {
     /// Build a snapshot from the raw listing entity. Pure; no I/O.
     /// Each component without a `parent_group_id` is dropped from
-    /// `members` — the reducer cannot attach it to any PG — but still
+    /// `members` (the reducer cannot attach it to any PG) but still
     /// contributes to `counts`.
-    pub fn from_listing(
-        listing: &nifi_rust_client::dynamic::types::ControllerServicesEntity,
-    ) -> Self {
+    pub fn from_listing(listing: &nifi_rust_client::types::ControllerServicesEntity) -> Self {
         let counts = ControllerServiceCounts::from_listing(listing);
         let mut members = Vec::new();
         if let Some(items) = listing.controller_services.as_ref() {
@@ -832,7 +855,7 @@ impl ControllerServicesSnapshot {
                 members.push(ControllerServiceMember {
                     id: c.id.clone().unwrap_or_default(),
                     name: c.name.clone().unwrap_or_default(),
-                    state: c.state.clone().unwrap_or_default(),
+                    state: c.state.clone().map(String::from).unwrap_or_default(),
                     parent_group_id: pg_id,
                 });
             }
@@ -868,7 +891,7 @@ pub use version_control::{ComponentDiffSection, FlowComparisonGrouped, RenderedD
 #[cfg(test)]
 mod root_pg_status_snapshot_tests {
     use super::*;
-    use nifi_rust_client::dynamic::types::{
+    use nifi_rust_client::types::{
         PortStatusSnapshotEntity, ProcessGroupStatusSnapshotDto, ProcessGroupStatusSnapshotEntity,
         ProcessorStatusSnapshotDto, ProcessorStatusSnapshotEntity,
     };
@@ -920,7 +943,7 @@ mod root_pg_status_snapshot_tests {
 
         let snap = RootPgStatusSnapshot::from_aggregate(&root);
         assert_eq!(snap.processors.disabled, 1);
-        // Unknown states ("Validating") are silently dropped — they're rare and not surfaced.
+        // Unknown states ("Validating") are silently dropped: they're rare and not surfaced.
         assert_eq!(
             snap.processors.running + snap.processors.stopped + snap.processors.invalid,
             0
@@ -980,10 +1003,9 @@ mod root_pg_status_snapshot_tests {
         assert_eq!(snap.pg_ids(), vec!["gc".to_string()]);
     }
 
-    #[allow(clippy::field_reassign_with_default)]
     #[test]
     fn collect_counts_tallies_remote_process_groups_by_transmission_state() {
-        use nifi_rust_client::dynamic::types::{
+        use nifi_rust_client::types::{
             RemoteProcessGroupStatusSnapshotDto, RemoteProcessGroupStatusSnapshotEntity,
         };
         let mk_rpg = |status: &str| {
@@ -1013,9 +1035,7 @@ mod controller_status_snapshot_tests {
 
     #[test]
     fn from_dto_clamps_negatives_and_handles_missing() {
-        // Test with a default DTO and manually set fields via builder pattern
-        // since ControllerStatusDto is marked #[non_exhaustive].
-        let mut dto = nifi_rust_client::dynamic::types::ControllerStatusDto::default();
+        let mut dto = nifi_rust_client::types::ControllerStatusDto::default();
         dto.running_count = Some(7);
         dto.stopped_count = Some(-1); // NiFi shouldn't, but clamp anyway
         dto.invalid_count = None;
@@ -1036,7 +1056,7 @@ mod controller_status_snapshot_tests {
 
     #[test]
     fn from_dto_populates_version_sync_counts() {
-        let mut dto = nifi_rust_client::dynamic::types::ControllerStatusDto::default();
+        let mut dto = nifi_rust_client::types::ControllerStatusDto::default();
         dto.stale_count = Some(1);
         dto.locally_modified_count = Some(2);
         dto.sync_failure_count = Some(0);
@@ -1053,7 +1073,7 @@ mod controller_status_snapshot_tests {
 #[cfg(test)]
 mod controller_service_counts_tests {
     use super::*;
-    use nifi_rust_client::dynamic::types::{
+    use nifi_rust_client::types::{
         ControllerServiceDto, ControllerServiceEntity, ControllerServicesEntity,
     };
 

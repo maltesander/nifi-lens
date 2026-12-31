@@ -5,12 +5,12 @@
 //! ```text
 //! ┌─ Events ────────────────────── last 3s ago ┐
 //! │  [filter bar row 0]                        │
-//! │  [filter bar row 1 — hint line]            │
+//! │  [filter bar row 1, hint line]             │
 //! ├────────────────────────────────────────────┤
 //! │ time · type · component · uuid · attrs · … │
 //! │ ...                                        │
 //! ├────────────────────────────────────────────┤
-//! │ [detail pane — 8 rows]                     │
+//! │ [detail pane, 8 rows]                      │
 //! └────────────────────────────────────────────┘
 //! ```
 //!
@@ -58,11 +58,9 @@ pub fn render(
 
     let in_watch = matches!(state.mode, EventsMode::Watch(_));
 
-    // In one-shot mode the layout is bit-identical to the legacy
-    // 3-panel split (filters / events / detail). In watch mode a
-    // 4-row watch strip slots between filters and events. The
-    // detail panel is preserved in both modes — in watch it
-    // sources attrs from the focused MatchedEvent.
+    // Filters, events and detail. Watch mode adds a 4-row watch strip
+    // between filters and events, and fills the detail panel with the
+    // attributes of the selected match.
     let header_rows = FILTER_BAR_ROWS + 2; // +2 for panel border
     let footer_rows = DETAIL_PANE_ROWS + 2; // +2 for panel border
     let constraints: Vec<Constraint> = if in_watch {
@@ -467,8 +465,7 @@ fn render_detail_pane(
     {
         (s, Some(a))
     } else if let Some(s) = state.selected_event() {
-        // One-shot mode: no per-event attrs are eagerly cached;
-        // detail pane stays at its legacy bit-identical shape.
+        // One-shot mode does not load attributes per event.
         (s, None)
     } else {
         let empty = state.watch().is_none_or(|w| w.buffer.is_empty()) && (state.events.is_empty());
@@ -606,6 +603,7 @@ mod tests {
         state.events = vec![
             ProvenanceEventSummary {
                 event_id: 1,
+                cluster_node_id: None,
                 event_time_iso: "2026-04-13T08:12:15Z".into(),
                 event_type: "DROP".into(),
                 component_id: "proc-1".into(),
@@ -618,6 +616,7 @@ mod tests {
             },
             ProvenanceEventSummary {
                 event_id: 2,
+                cluster_node_id: None,
                 event_time_iso: "2026-04-13T08:12:16Z".into(),
                 event_type: "ROUTE".into(),
                 component_id: "proc-2".into(),
@@ -647,6 +646,7 @@ mod tests {
         };
         state.events = vec![ProvenanceEventSummary {
             event_id: 1,
+            cluster_node_id: None,
             event_time_iso: "2026-04-13T08:12:15Z".into(),
             event_type: "DROP".into(),
             component_id: "proc-1".into(),
@@ -679,6 +679,7 @@ mod tests {
             buffer.push_back(MatchedEvent {
                 summary: ProvenanceEventSummary {
                     event_id: id,
+                    cluster_node_id: None,
                     event_time_iso: "04/30/2026 10:42:08.000 UTC".into(),
                     event_type: "SEND".into(),
                     component_id: "abc".into(),
@@ -738,6 +739,7 @@ mod tests {
             buffer.push_back(MatchedEvent {
                 summary: ProvenanceEventSummary {
                     event_id: id,
+                    cluster_node_id: None,
                     event_time_iso: "04/30/2026 10:42:08.000 UTC".into(),
                     event_type: "SEND".into(),
                     component_id: "abc".into(),

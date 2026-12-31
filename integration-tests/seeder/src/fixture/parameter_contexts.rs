@@ -14,9 +14,9 @@
 //!   sink-apac   → fixture-pc-region-apac  (chain depth 3)
 //!
 //! `transform`'s `usd_rate` parameter is the one mutated to "oops" in
-//! `orders::break::apply_break` — this is the headline failure narrative.
+//! `orders::break::apply_break`. This is the headline failure narrative.
 
-use nifi_rust_client::dynamic::{DynamicClient, types};
+use nifi_rust_client::{NifiClient, types};
 
 use crate::error::{Result, SeederError};
 
@@ -37,13 +37,13 @@ pub struct OrdersContextIds {
 pub const HEALTHY_USD_RATE: &str = "1.0827";
 
 /// Mid-sequence "tested rate" set on step 2 of the three-step break. Numeric
-/// on purpose — during the brief window between step 2 and step 3 the
+/// on purpose: during the brief window between step 2 and step 3 the
 /// pipeline runs cleanly with a real (if wrong) rate. This makes the audit
 /// history visibly show a "looks fine" interlude before the final break.
 pub const INTERMEDIATE_USD_RATE: &str = "0.95";
 
 /// Final broken value set on step 3 of the three-step break. Non-numeric on
-/// purpose — `UpdateRecord-fx-rate`'s RecordPath uses `:toNumber()`, which
+/// purpose: `UpdateRecord-fx-rate`'s RecordPath uses `:toNumber()`, which
 /// throws on this and routes the flowfile to `failure`. The `failure`
 /// relationship is wired to two downstream connections (deadletter +
 /// tag-retries), so NiFi clones the failed flowfile: one copy fires WARN
@@ -51,7 +51,7 @@ pub const INTERMEDIATE_USD_RATE: &str = "0.95";
 /// main flow to the regional sinks.
 pub const BROKEN_USD_RATE: &str = "oops";
 
-pub async fn seed(client: &DynamicClient) -> Result<OrdersContextIds> {
+pub async fn seed(client: &NifiClient) -> Result<OrdersContextIds> {
     tracing::info!("seeding fixture-pc-platform");
     let platform_id = create_context(
         client,
@@ -139,7 +139,7 @@ pub async fn seed(client: &DynamicClient) -> Result<OrdersContextIds> {
 
 /// Bind `pg_id` to `context_id`. GET the current entity for its revision,
 /// then PUT a minimal patch.
-pub async fn bind(client: &DynamicClient, pg_id: &str, context_id: &str) -> Result<()> {
+pub async fn bind(client: &NifiClient, pg_id: &str, context_id: &str) -> Result<()> {
     let current = client
         .processgroups()
         .get_process_group(pg_id)
@@ -184,7 +184,7 @@ pub async fn bind(client: &DynamicClient, pg_id: &str, context_id: &str) -> Resu
 // ---------------------------------------------------------------------------
 
 async fn create_context(
-    client: &DynamicClient,
+    client: &NifiClient,
     name: &str,
     description: &str,
     parameters: Vec<types::ParameterEntity>,

@@ -7,6 +7,7 @@ use tokio::task::JoinHandle;
 
 use crate::widget::scroll::VerticalScrollState;
 use crate::widget::search::SearchState;
+use crate::widget::text::one_line;
 
 /// Active when the user has pressed `/` but not yet committed (Enter)
 /// or cancelled (Esc). The renderer paints `<draft>_` in the panel
@@ -20,7 +21,7 @@ pub struct FilterPrompt {
 
 /// Top-level state for the connection-detail flowfile listing panel.
 /// `BrowserState::queue_listing` is `Some` exactly when the user has
-/// selected a Connection node — populated even when `flow_files_queued == 0`
+/// selected a Connection node, populated even when `flow_files_queued == 0`
 /// so the renderer can show the muted "queue empty" line.
 #[derive(Debug)]
 pub struct QueueListingState {
@@ -347,11 +348,8 @@ impl QueueListingPeekState {
     /// `input_active == true`.
     pub fn open_search(&mut self) {
         self.search = Some(crate::widget::search::SearchState {
-            query: String::new(),
             input_active: true,
-            committed: false,
-            matches: Vec::new(),
-            current: None,
+            ..Default::default()
         });
     }
 
@@ -360,32 +358,17 @@ impl QueueListingPeekState {
         self.search = None;
     }
 
-    /// Cycle to the next match (wraps to 0 at end). No-op when no
-    /// matches are present.
+    /// Select the next match, wrapping around.
     pub fn cycle_search_next(&mut self) {
         if let Some(search) = self.search.as_mut() {
-            if search.matches.is_empty() {
-                return;
-            }
-            let next = match search.current {
-                Some(i) => (i + 1) % search.matches.len(),
-                None => 0,
-            };
-            search.current = Some(next);
+            search.select_next();
         }
     }
 
-    /// Cycle to the previous match (wraps to len-1 at 0).
+    /// Select the previous match, wrapping around.
     pub fn cycle_search_prev(&mut self) {
         if let Some(search) = self.search.as_mut() {
-            if search.matches.is_empty() {
-                return;
-            }
-            let prev = match search.current {
-                Some(0) | None => search.matches.len() - 1,
-                Some(i) => i - 1,
-            };
-            search.current = Some(prev);
+            search.select_prev();
         }
     }
 
@@ -396,23 +379,19 @@ impl QueueListingPeekState {
         serde_json::to_string_pretty(attrs).ok()
     }
 
-    /// Flat-string view of the attrs table for `compute_matches`.
-    /// Format MUST match the rendered cell layout 1:1 — same column
-    /// widths, same row order — so byte offsets returned by
-    /// `compute_matches` map back onto rendered rows. The renderer's
-    /// attrs table uses `Constraint::Length(40)` for the key column
-    /// followed by `Constraint::Min(20)` for the value, matched here
-    /// by left-padding the key to 40 columns.
+    /// The attributes as text for the search, one line per table row.
     pub fn searchable_body(&self) -> String {
         let Some(attrs) = self.attrs.as_ref() else {
             return String::new();
         };
         let mut out = String::new();
         for (k, v) in attrs {
-            // 40-wide key column + value + newline. Matches
-            // render_attrs's Constraint::Length(40) + Min(20) split.
-            // Each row is one logical line in the searchable body.
-            out.push_str(&format!("{k:<40}{v}\n"));
+            out.push_str(&format!(
+                "{} {}
+",
+                one_line(k),
+                one_line(v)
+            ));
         }
         out
     }
@@ -662,7 +641,7 @@ mod tests {
     fn complete_falls_back_to_clamp_when_uuid_filtered_out() {
         // User selects ff-2 (visible under filter "b"). Fetch keeps
         // ff-2 in the row set but the (still-active) filter no longer
-        // matches it because filename changed to "x.txt" — selection
+        // matches it because filename changed to "x.txt", selection
         // can't be restored, so it clamps.
         let mut s = QueueListingState::pending("q1".into(), "Q1".into());
         s.rows = vec![
@@ -673,7 +652,7 @@ mod tests {
         // After filter, only ff-2 visible at visible index 0.
         s.selected = 0;
 
-        // Replace rows: ff-2's filename changed to "x.txt" — no longer
+        // Replace rows: ff-2's filename changed to "x.txt", no longer
         // matches "b" filter. Filter `b` now matches only the new ff-9.
         let new_rows = vec![
             row("ff-9", Some("b9.txt"), 1000, false),

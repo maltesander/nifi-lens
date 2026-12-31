@@ -4,6 +4,7 @@ pub mod init;
 pub mod loader;
 pub mod polling;
 
+use std::fmt;
 use std::path::PathBuf;
 
 use serde::Deserialize;
@@ -36,7 +37,7 @@ pub struct BrowserConfig {
     /// within this interval, the panel surfaces a timeout chip and the
     /// user retries via `r`. 30 s is comfortable for healthy clusters
     /// and tight enough to flag degraded ones.
-    #[serde(default = "default_queue_listing_timeout", with = "humantime_serde")]
+    #[serde(default = "default_queue_listing_timeout", with = "crate::duration")]
     pub queue_listing_timeout: std::time::Duration,
 
     /// Listing rows whose `queued_duration` exceeds this value render
@@ -44,7 +45,7 @@ pub struct BrowserConfig {
     /// highlighting (the `PEN` chip on penalized rows is unaffected).
     #[serde(
         default = "default_queue_listing_age_warning",
-        with = "humantime_serde"
+        with = "crate::duration"
     )]
     pub queue_listing_age_warning: std::time::Duration,
 }
@@ -91,7 +92,7 @@ fn default_ring_size() -> usize {
 
 /// Events-tab configuration set via `[events]` in the TOML config.
 ///
-/// The watch sub-mode (Task 22) consumes both knobs:
+/// The watch sub-mode uses both:
 ///
 /// * `watch_buffer_size` caps the rolling [`WatchSession`] match buffer.
 /// * `watch_retry_max` caps the worker's exponential backoff after a
@@ -118,7 +119,7 @@ pub struct EventsConfig {
     /// progresses through `5s → 10s → 30s → cap`; lowering this knob
     /// makes recovery faster on flaky clusters at the cost of more
     /// retry traffic.
-    #[serde(default = "default_watch_retry_max", with = "humantime_serde")]
+    #[serde(default = "default_watch_retry_max", with = "crate::duration")]
     pub watch_retry_max: std::time::Duration,
 }
 
@@ -188,10 +189,10 @@ pub struct Context {
     /// scenarios (e.g. running behind Knox or a custom auth proxy).
     #[serde(default)]
     pub proxied_entities_chain: Option<String>,
-    /// How strictly to match the connected NiFi server's version against
-    /// the API surface. See `VersionStrategy`.
+    /// Has no effect. Accepted so that config files written for 0.11 and
+    /// older still load; the loader logs a warning when it is set.
     #[serde(default)]
-    pub version_strategy: VersionStrategy,
+    pub version_strategy: Option<String>,
     /// When `true`, accept self-signed and otherwise-invalid TLS
     /// certificates from the NiFi server. Use only for development; never
     /// in production. Default `false`.
@@ -240,7 +241,7 @@ pub struct PasswordAuthConfig {
 /// `EnvVar` wins silently because it is declared first. This is intentional:
 /// env vars are the preferred credential source, so the ambiguity resolves
 /// toward the safer option.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum PasswordCredentials {
     EnvVar { password_env: String },
@@ -258,11 +259,58 @@ pub struct TokenAuthConfig {
 ///
 /// `#[serde(untagged)]` tries variants in order; `EnvVar` wins when both
 /// `token_env` and `token` are present.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum TokenCredentials {
     EnvVar { token_env: String },
     Plain { token: String },
+}
+
+/// Printed instead of a secret.
+const REDACTED: &str = "[redacted]";
+
+impl fmt::Debug for PasswordCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EnvVar { password_env } => f
+                .debug_struct("EnvVar")
+                .field("password_env", password_env)
+                .finish(),
+            Self::Plain { .. } => f
+                .debug_struct("Plain")
+                .field("password", &REDACTED)
+                .finish(),
+        }
+    }
+}
+
+impl fmt::Debug for TokenCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EnvVar { token_env } => f
+                .debug_struct("EnvVar")
+                .field("token_env", token_env)
+                .finish(),
+            Self::Plain { .. } => f.debug_struct("Plain").field("token", &REDACTED).finish(),
+        }
+    }
+}
+
+impl fmt::Debug for ResolvedAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Password { username, .. } => f
+                .debug_struct("Password")
+                .field("username", username)
+                .field("password", &REDACTED)
+                .finish(),
+            Self::Token { .. } => f.debug_struct("Token").field("token", &REDACTED).finish(),
+            Self::Mtls { .. } => f
+                .debug_struct("Mtls")
+                .field("client_identity_pem", &REDACTED)
+                .finish(),
+        }
+    }
 }
 
 /// Mutual-TLS client identity for certificate-based auth.
@@ -271,28 +319,9 @@ pub struct MtlsAuthConfig {
     pub client_identity_path: PathBuf,
 }
 
-/// Strategy for matching the connected NiFi server's version against the
-/// dynamic-client API surface. Set per-context via the `version_strategy`
-/// key.
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum VersionStrategy {
-    /// Require an exact match with one of `nifi-rust-client`'s pinned
-    /// versions. Refuses to start otherwise. Safest; this is the default.
-    #[default]
-    Strict,
-    /// Pick the closest pinned version less than or equal to the
-    /// detected server version. Trades safety for compatibility with
-    /// patch-level NiFi versions the client wasn't built against.
-    Closest,
-    /// Pick the latest pinned version regardless of the detected server
-    /// version. Use only when you know exactly what you're doing.
-    Latest,
-}
-
 /// Resolved authentication credentials ready for use by the NiFi client.
 /// Produced by `loader::load` after consulting env vars / warning on plaintext.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum ResolvedAuth {
     Password { username: String, password: String },
     Token { token: String },
@@ -306,7 +335,6 @@ pub struct ResolvedContext {
     pub url: String,
     pub auth: ResolvedAuth,
     pub proxied_entities_chain: Option<String>,
-    pub version_strategy: VersionStrategy,
     pub insecure_tls: bool,
     pub ca_cert_path: Option<PathBuf>,
     pub proxy_url: Option<String>,
@@ -350,7 +378,7 @@ password = "x"
     }
 
     #[test]
-    fn polling_section_parses_humantime_values() {
+    fn polling_section_parses_durations() {
         let toml_src = r#"
 current_context = "dev"
 
@@ -431,12 +459,6 @@ pub struct TracerConfig {
     /// See `TracerCeilingConfig`.
     #[serde(default)]
     pub ceiling: TracerCeilingConfig,
-
-    /// **Deprecated:** legacy flat key from v0.1. If present, its value
-    /// is mapped onto `ceiling.text` with a `tracing::warn!` (handled
-    /// by `apply_legacy_tracer_keys` in the loader). Removed after v0.2.
-    #[serde(default, deserialize_with = "deserialize_optional_byte_size")]
-    pub modal_streaming_ceiling: Option<Option<usize>>,
 }
 
 /// Per-content-type streaming ceilings for the Tracer content viewer modal.
@@ -484,92 +506,60 @@ fn default_ceiling_diff() -> Option<usize> {
     Some(16 * crate::bytes::MIB as usize)
 }
 
-/// Migrate the deprecated flat `modal_streaming_ceiling` key onto
-/// `ceiling.text` if the user has not also set `[ceiling] text`
-/// explicitly. Emits a `tracing::warn!` whenever the legacy key is
-/// seen so users notice the deprecation.
-///
-/// **Edge case:** explicit-set detection compares `ceiling.text`
-/// against the default value. A user who writes `text = "4MiB"`
-/// (matching the default) AND sets the legacy key will have the
-/// legacy value silently win. This is acceptable for a one-release
-/// deprecation window — the warn still fires either way.
-fn apply_legacy_tracer_keys(mut cfg: TracerConfig) -> TracerConfig {
-    if let Some(legacy) = cfg.modal_streaming_ceiling.take() {
-        let explicit_text_set = cfg.ceiling.text != default_ceiling_text();
-        if !explicit_text_set {
-            cfg.ceiling.text = legacy;
-        }
-        tracing::warn!(
-            "[tracer] modal_streaming_ceiling is deprecated; use [tracer.ceiling] text instead"
-        );
-    }
-    cfg
-}
-
-/// Same byte-size parsing as `deserialize_byte_size_or_zero`, but
-/// wrapped in an outer `Option` so a missing key parses as `None`
-/// (i.e. "user didn't set the legacy key at all").
-fn deserialize_optional_byte_size<'de, D>(
-    deserializer: D,
-) -> Result<Option<Option<usize>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::Deserialize;
-    let raw = Option::<String>::deserialize(deserializer)?;
-    Ok(raw.map(|s| parse_byte_size_or_zero(&s)))
-}
-
 /// Deserialize a human-readable byte-size string into `Option<usize>`.
 ///
 /// Accepts `"N"`, `"N B"`, `"N KiB"`, `"N MiB"`, `"N GiB"`.
 /// `"0"` (or any integer ≤ 0) maps to `None` (unbounded).
-/// Unparseable values warn-log and fall back to the default (4 MiB).
+/// Anything else is an error, so that a typo does not change a limit silently.
 fn deserialize_byte_size_or_zero<'de, D>(deserializer: D) -> Result<Option<usize>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     use serde::Deserialize;
     let raw = String::deserialize(deserializer)?;
-    Ok(parse_byte_size_or_zero(&raw))
+    parse_byte_size_or_zero(&raw).map_err(serde::de::Error::custom)
 }
 
-fn parse_byte_size_or_zero(raw: &str) -> Option<usize> {
+fn parse_byte_size_or_zero(raw: &str) -> Result<Option<usize>, String> {
+    use crate::bytes::{GIB, KIB, MIB};
     let trimmed = raw.trim();
-    if let Ok(n) = trimmed.parse::<i64>() {
-        if n <= 0 {
-            return None;
-        }
-        return Some(n as usize);
+    let (number, unit) = [("GiB", GIB), ("MiB", MIB), ("KiB", KIB), ("B", 1)]
+        .into_iter()
+        .find_map(|(suffix, unit)| Some((trimmed.strip_suffix(suffix)?, unit)))
+        .unwrap_or((trimmed, 1));
+    let number: i64 = number.trim().parse().map_err(|_| {
+        format!("invalid size {raw:?}; use a whole number with B, KiB, MiB or GiB, or \"0\" for no limit")
+    })?;
+    if number <= 0 {
+        return Ok(None);
     }
-    let suffixes: &[(&str, usize)] = &[
-        ("GiB", 1024 * 1024 * 1024),
-        ("MiB", 1024 * 1024),
-        ("KiB", 1024),
-        ("B", 1),
-    ];
-    for (sfx, mult) in suffixes {
-        if let Some(num) = trimmed.strip_suffix(sfx)
-            && let Ok(n) = num.trim().parse::<i64>()
-        {
-            return if n <= 0 {
-                None
-            } else {
-                Some((n as usize).saturating_mul(*mult))
-            };
-        }
-    }
-    tracing::warn!(
-        value = %raw,
-        "tracer byte-size config: unparseable value, falling back to default"
-    );
-    default_ceiling_text()
+    Ok(Some((number as usize).saturating_mul(unit as usize)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_output_never_contains_a_secret() {
+        let password: Context = toml::from_str(&password_plain_toml("bob", "s3cret")).unwrap();
+        let token: Context = toml::from_str(&token_plain_toml("s3cret")).unwrap();
+        let resolved = [
+            ResolvedAuth::Password {
+                username: "bob".into(),
+                password: "s3cret".into(),
+            },
+            ResolvedAuth::Token {
+                token: "s3cret".into(),
+            },
+        ];
+        let out = format!("{password:?}{token:?}{resolved:?}");
+        assert!(!out.contains("s3cret"), "{out}");
+        let mtls = ResolvedAuth::Mtls {
+            client_identity_pem: vec![123, 45],
+        };
+        assert!(!format!("{mtls:?}").contains("123"));
+    }
 
     fn password_env_toml(username: &str, env_var: &str) -> String {
         format!(
@@ -837,107 +827,23 @@ mod tests {
     }
 
     #[test]
-    fn tracer_section_legacy_key_default_when_absent() {
-        // No [tracer] section → defaults.
-        let cfg: TracerConfig = toml::from_str("").unwrap();
-        let cfg = apply_legacy_tracer_keys(cfg);
-        assert_eq!(cfg.ceiling.text, Some(4 * crate::bytes::MIB as usize));
+    fn sizes_accept_binary_units_and_plain_bytes() {
+        for (raw, bytes) in [
+            ("2GiB", 2 << 30),
+            ("16 MiB", 16 << 20),
+            ("512KiB", 512 << 10),
+            ("7B", 7),
+            ("1024", 1024),
+        ] {
+            assert_eq!(parse_byte_size_or_zero(raw), Ok(Some(bytes)), "{raw}");
+        }
+        assert_eq!(parse_byte_size_or_zero("0"), Ok(None));
     }
 
     #[test]
-    fn tracer_section_legacy_key_parses_mib_suffix() {
-        let cfg: TracerConfig = toml::from_str(
-            r#"
-            modal_streaming_ceiling = "16MiB"
-            "#,
-        )
-        .unwrap();
-        let cfg = apply_legacy_tracer_keys(cfg);
-        assert_eq!(cfg.ceiling.text, Some(16 * crate::bytes::MIB as usize));
-    }
-
-    #[test]
-    fn tracer_section_legacy_key_parses_kib_and_bare_bytes() {
-        let cfg: TracerConfig = toml::from_str(
-            r#"
-            modal_streaming_ceiling = "512KiB"
-            "#,
-        )
-        .unwrap();
-        let cfg = apply_legacy_tracer_keys(cfg);
-        assert_eq!(cfg.ceiling.text, Some(512 * 1024));
-
-        let cfg2: TracerConfig = toml::from_str(
-            r#"
-            modal_streaming_ceiling = "65536"
-            "#,
-        )
-        .unwrap();
-        let cfg2 = apply_legacy_tracer_keys(cfg2);
-        assert_eq!(cfg2.ceiling.text, Some(65536));
-    }
-
-    #[test]
-    fn tracer_section_legacy_key_zero_means_unbounded() {
-        let cfg: TracerConfig = toml::from_str(
-            r#"
-            modal_streaming_ceiling = "0"
-            "#,
-        )
-        .unwrap();
-        let cfg = apply_legacy_tracer_keys(cfg);
-        assert_eq!(cfg.ceiling.text, None);
-    }
-
-    #[test]
-    fn tracer_section_legacy_key_bad_value_falls_back_to_default() {
-        let cfg: TracerConfig = toml::from_str(
-            r#"
-            modal_streaming_ceiling = "not-a-size"
-            "#,
-        )
-        .unwrap();
-        let cfg = apply_legacy_tracer_keys(cfg);
-        // Bad values warn-log but fall back to the 4 MiB default.
-        assert_eq!(cfg.ceiling.text, Some(4 * crate::bytes::MIB as usize));
-    }
-
-    #[test]
-    fn tracer_legacy_modal_streaming_ceiling_maps_to_text() {
-        let cfg: TracerConfig = toml::from_str(
-            r#"
-            modal_streaming_ceiling = "16MiB"
-            "#,
-        )
-        .unwrap();
-        let cfg = apply_legacy_tracer_keys(cfg);
-        // Legacy key wins for `text` ceiling; others stay default.
-        assert_eq!(cfg.ceiling.text, Some(16 * crate::bytes::MIB as usize));
-        assert_eq!(cfg.ceiling.tabular, Some(64 * crate::bytes::MIB as usize));
-        assert_eq!(cfg.ceiling.diff, Some(16 * crate::bytes::MIB as usize));
-    }
-
-    #[test]
-    fn tracer_explicit_text_overrides_legacy_key() {
-        let cfg: TracerConfig = toml::from_str(
-            r#"
-            modal_streaming_ceiling = "16MiB"
-            [ceiling]
-            text = "8MiB"
-            "#,
-        )
-        .unwrap();
-        let cfg = apply_legacy_tracer_keys(cfg);
-        // Explicit `[ceiling] text` wins over the legacy key.
-        assert_eq!(cfg.ceiling.text, Some(8 * crate::bytes::MIB as usize));
-    }
-
-    #[test]
-    fn tracer_no_legacy_key_means_no_warn_and_no_change() {
-        let cfg: TracerConfig = toml::from_str("").unwrap();
-        let cfg = apply_legacy_tracer_keys(cfg);
-        assert_eq!(cfg.ceiling.text, Some(4 * crate::bytes::MIB as usize));
-        assert_eq!(cfg.modal_streaming_ceiling, None);
+    fn an_unknown_size_unit_is_an_error() {
+        let err = toml::from_str::<TracerConfig>("[ceiling]\ntabular = \"64MB\"").unwrap_err();
+        assert!(err.to_string().contains("64MB"), "{err}");
     }
 
     #[test]

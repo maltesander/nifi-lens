@@ -2,7 +2,7 @@
 //!
 //! PG detail renders as four nested sub-panels:
 //! ` Identity ` (non-focusable Paragraph) and three focusable `Table`
-//! widgets — ` Controller services `, ` Child groups `, ` Recent bulletins `.
+//! widgets, ` Controller services `, ` Child groups `, ` Recent bulletins `.
 
 use std::collections::VecDeque;
 
@@ -21,6 +21,7 @@ use crate::view::browser::state::{
 };
 use crate::widget::panel::Panel;
 use crate::widget::severity::{format_severity_label, severity_style};
+use crate::widget::text::{clock_time, skip_cols};
 
 pub fn render(
     frame: &mut Frame,
@@ -46,7 +47,7 @@ pub fn render(
     // Inner vertical layout.
     //   identity:  5 rows  (2 borders + 3 content lines)
     //   param ctx: 3 rows when bound (2 borders + 1 content line), else 0
-    //   cs:        Fill(1) — split with child groups
+    //   cs:        Fill(1), split with child groups
     //   kids:      Fill(1)
     //   bulletins: 5 rows  (2 borders + 1 header + 2 data rows)
     let pc_height: u16 = if pc_ref.is_some() { 3 } else { 0 };
@@ -87,7 +88,7 @@ fn build_header_title<'a>(
         Span::styled("process group", theme::muted()),
     ];
     if let Some(summary) = BrowserState::version_control_for(cluster, &d.id)
-        && let Some((label, style)) = super::chip_for_state(summary.state)
+        && let Some((label, style)) = super::chip_for_state(&summary.state)
     {
         spans.push(Span::raw(" "));
         spans.push(Span::styled(format!("[{label}]"), style));
@@ -218,7 +219,7 @@ fn render_controller_services_panel(
             Row::new(vec![
                 Cell::from(cs.state.clone()).style(cs_state_style(&cs.state)),
                 Cell::from(name),
-                Cell::from(char_skip(&cs.type_short, x_offset)),
+                Cell::from(skip_cols(&cs.type_short, x_offset)),
             ])
         })
         .collect();
@@ -294,7 +295,7 @@ fn render_child_groups_panel(
         .iter()
         .map(|k| {
             Row::new(vec![
-                Cell::from(char_skip(&k.name, x_offset)),
+                Cell::from(skip_cols(&k.name, x_offset)),
                 Cell::from(k.running.to_string()),
                 Cell::from(k.stopped.to_string()),
                 Cell::from(k.invalid.to_string()),
@@ -376,13 +377,13 @@ fn render_recent_bulletins_panel(
             let sev_label = format_severity_label(&b.level);
             let sev_style = severity_style(&b.level);
             Row::new(vec![
-                Cell::from(short_time(&b.timestamp_iso, &b.timestamp_human)),
+                Cell::from(clock_time(&b.timestamp_iso, &b.timestamp_human)),
                 Cell::from(sev_label).style(sev_style),
                 Cell::from(b.source_name.clone()),
                 {
                     let msg = crate::view::bulletins::state::strip_component_prefix(&b.message)
                         .to_string();
-                    Cell::from(char_skip(&msg, x_offset))
+                    Cell::from(skip_cols(&msg, x_offset))
                 },
             ])
         })
@@ -404,30 +405,6 @@ fn render_recent_bulletins_panel(
         ts.select(Some(rows[my_idx]));
     }
     frame.render_stateful_widget(table, inner, &mut ts);
-}
-
-/// Extract `HH:MM:SS` from an ISO-8601 timestamp, falling back to a
-/// short slice of the human-readable form when the ISO field is empty.
-fn short_time(iso: &str, human: &str) -> String {
-    if iso.len() >= 19 {
-        let t = &iso[11..19];
-        if t.as_bytes().get(2) == Some(&b':') && t.as_bytes().get(5) == Some(&b':') {
-            return t.to_string();
-        }
-    }
-    // Fallback: if the human string has `HH:MM:SS` somewhere, grab it.
-    for i in 0..human.len().saturating_sub(7) {
-        let slice = &human[i..i + 8];
-        if slice.as_bytes()[2] == b':' && slice.as_bytes()[5] == b':' {
-            return slice.to_string();
-        }
-    }
-    "--:--:--".to_string()
-}
-
-/// Skip the first `n` Unicode scalar values from `s`, returning the remainder.
-fn char_skip(s: &str, n: usize) -> String {
-    s.chars().skip(n).collect()
 }
 
 #[cfg(test)]
@@ -664,7 +641,7 @@ mod snapshots {
         use crate::cluster::snapshot::{
             EndpointState, FetchMeta, VersionControlMap, VersionControlSummary,
         };
-        use nifi_rust_client::dynamic::types::VersionControlInformationDtoState;
+        use nifi_rust_client::types::VersionControlInformationDtoState;
 
         let d = seeded_pg_detail();
         let state = BrowserState::new();

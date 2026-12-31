@@ -1,7 +1,7 @@
 //! Footer row 1: left-aligned banner, right-aligned refresh age.
 //!
 //! Spec: UI reorg 2026-04-13, Layout C chrome. Severities drive the
-//! banner color — INFO = info(), WARN = warning(), ERROR = error().
+//! banner color, INFO = info(), WARN = warning(), ERROR = error().
 //! Refresh age is always rendered in muted style with a ⟳ glyph prefix.
 //!
 //! This widget mirrors `top_bar`'s split pattern: one public `render`
@@ -12,10 +12,11 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::state::{AppState, BannerSeverity};
 use crate::theme;
+use crate::widget::text::truncate_to_width;
 
 /// Refresh-age threshold above which the glyph renders in `theme::warning()`.
 /// At healthy default cadences the longest-period fetcher (`about`, 1 min) is
@@ -78,7 +79,7 @@ fn render_banner(frame: &mut Frame, area: Rect, state: &AppState) {
         None => {
             // While the cluster store is still in its first poll cycle,
             // surface boot progress in the empty banner slot. Real
-            // banners (warnings, errors, info) take priority — see the
+            // banners (warnings, errors, info) take priority. See the
             // `Some(banner)` arm above. Once `ready == total` the chip
             // disappears and the slot returns to empty.
             let (ready, total) = state.cluster.snapshot.ready_count();
@@ -92,29 +93,6 @@ fn render_banner(frame: &mut Frame, area: Rect, state: &AppState) {
         }
     };
     frame.render_widget(Paragraph::new(line), area);
-}
-
-/// Truncates `s` to at most `max_width` terminal columns, appending `…` when
-/// the text is shortened. Returns an owned `String` in all cases.
-fn truncate_to_width(s: &str, max_width: usize) -> String {
-    if s.width() <= max_width {
-        return s.to_string();
-    }
-    if max_width == 0 {
-        return String::new();
-    }
-    let mut out = String::new();
-    let mut used = 0usize;
-    for ch in s.chars() {
-        let cw = ch.width().unwrap_or(0);
-        if used + cw + 1 > max_width {
-            break;
-        }
-        out.push(ch);
-        used += cw;
-    }
-    out.push('\u{2026}'); // …
-    out
 }
 
 fn render_refresh_age(frame: &mut Frame, area: Rect, refresh_text: &str, age_secs: u64) {
@@ -176,11 +154,10 @@ mod tests {
         let out = format!("{}", term.backend());
         assert!(out.contains("\u{27f3}"), "refresh glyph should be present");
         assert!(out.contains("ago"), "refresh age suffix should be present");
-        // The version used to live in the banner slot; it now lives in
-        // the hint bar, so it must NOT appear in status_bar output.
+        // The hint bar shows the version.
         assert!(
             !out.contains("nifi-lens v"),
-            "version must not appear in status_bar; it moved to hint_bar"
+            "version belongs to the hint bar"
         );
     }
 
@@ -218,7 +195,7 @@ mod tests {
     fn renders_init_chip_when_no_banner_and_endpoints_loading() {
         let state = fresh_state();
         // fresh_state has all endpoints in EndpointState::Loading by
-        // default — ready_count() returns (0, 11).
+        // default, ready_count() returns (0, 11).
         let backend = TestBackend::new(60, 1);
         let mut term = Terminal::new(backend).unwrap();
         term.draw(|f| render(f, f.area(), &state)).unwrap();
@@ -237,7 +214,7 @@ mod tests {
     #[test]
     fn real_banner_overrides_init_chip() {
         let mut state = fresh_state();
-        // fresh_state is in Loading — would show the init chip — but a
+        // fresh_state is in Loading: would show the init chip, but a
         // real banner must take precedence.
         state.status.banner = Some(Banner {
             severity: BannerSeverity::Warning,
@@ -257,7 +234,7 @@ mod tests {
 
     #[test]
     fn refresh_age_style_healthy_below_60s() {
-        // Healthy: muted style — same as default 0s.
+        // Healthy: muted style: same as default 0s.
         let healthy = refresh_age_style(0);
         let almost_warn = refresh_age_style(STALE_WARN_SECS - 1);
         assert_eq!(healthy, theme::muted());
@@ -286,7 +263,7 @@ mod tests {
         use std::time::{Duration, Instant};
 
         let mut state = fresh_state();
-        // Simulate "no successful fetch for 90s" — past the warn threshold.
+        // Simulate "no successful fetch for 90s", past the warn threshold.
         state.last_refresh = Instant::now() - Duration::from_secs(STALE_WARN_SECS + 30);
 
         let backend = TestBackend::new(60, 1);
@@ -294,7 +271,7 @@ mod tests {
         term.draw(|f| render(f, f.area(), &state)).unwrap();
 
         // Find the cell containing the refresh glyph and verify its style
-        // matches the warning theme — not muted.
+        // matches the warning theme, not muted.
         let buf = term.backend().buffer().clone();
         let warning_fg = match theme::warning().fg {
             Some(c) => c,

@@ -1,6 +1,5 @@
 ---
 source: src/view/tracer/modal/mod.rs
-assertion_line: 357
 expression: terminal.backend().buffer()
 ---
 Buffer {
@@ -9,9 +8,9 @@ Buffer {
         "┏ Content · UpdateAttribute-enrich · event 8471293 · DROP ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓",
         "┃at    2026-04-22T13:42:18.231   pg healthy-pipeline/enrich                                        ┃",
         "┃sizes in 2.3 KiB → out 2.7 KiB  (+400 B)                                                          ┃",
-        "┃mime  in application/json · out application/json  ⊘ size > 512 KiB                                ┃",
+        "┃mime  in application/json · out application/json  ⊘ too large to diff                             ┃",
         "┃                                                                                                  ┃",
-        "┃   Input     Output     Diff · size > 512 KiB                                                     ┃",
+        "┃   Input     Output     Diff · too large to diff                                                  ┃",
         "┃                                                                                                  ┃",
         "┃   1 │ {"orderId":"A-1029",                                                                       ┃",
         "┃   2 │   "total":299.00}                                                                          ┃",
@@ -36,7 +35,7 @@ Buffer {
         x: 41, y: 2, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 99, y: 2, fg: Cyan, bg: Reset, underline: Reset, modifier: BOLD,
         x: 1, y: 3, fg: DarkGray, bg: Reset, underline: Reset, modifier: NONE,
-        x: 67, y: 3, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 70, y: 3, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 99, y: 3, fg: Cyan, bg: Reset, underline: Reset, modifier: BOLD,
         x: 1, y: 4, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 99, y: 4, fg: Cyan, bg: Reset, underline: Reset, modifier: BOLD,
@@ -46,7 +45,7 @@ Buffer {
         x: 13, y: 5, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD,
         x: 21, y: 5, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 24, y: 5, fg: DarkGray, bg: Reset, underline: Reset, modifier: NONE,
-        x: 47, y: 5, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 50, y: 5, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 99, y: 5, fg: Cyan, bg: Reset, underline: Reset, modifier: BOLD,
         x: 1, y: 6, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 99, y: 6, fg: Cyan, bg: Reset, underline: Reset, modifier: BOLD,

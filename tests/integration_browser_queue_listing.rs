@@ -1,14 +1,14 @@
 //! Live-fixture integration tests for the Browser queue listing panel.
 //!
 //! Runs via `./integration-tests/run.sh` against both the 2.6.0 floor
-//! and the 2.10.0 cluster fixture. Marked `#[ignore]` so the default
+//! and the 2.13.0 cluster fixture. Marked `#[ignore]` so the default
 //! `cargo test` skips them.
 
 use std::time::{Duration, Instant};
 
 use nifi_lens::client::queues;
 use nifi_lens::client::{NifiClient, NodeKind};
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 
 #[path = "common/mod.rs"]
 mod common;
@@ -26,7 +26,6 @@ fn it_context(version: &str) -> ResolvedContext {
         name: context_for(version),
         url: format!("https://localhost:{}", port_for(version)),
         auth: ResolvedAuth::Password { username, password },
-        version_strategy: VersionStrategy::Closest,
         insecure_tls: false,
         ca_cert_path: Some(ca_path.into()),
         proxied_entities_chain: None,
@@ -77,7 +76,7 @@ async fn wait_for_listing_finished(
     queue_id: &str,
     request_id: &str,
     version: &str,
-) -> nifi_rust_client::dynamic::types::ListingRequestDto {
+) -> nifi_rust_client::types::ListingRequestDto {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let dto = queues::poll_listing_request(client, queue_id, request_id)
@@ -215,13 +214,13 @@ async fn peek_returns_full_attributes() {
 }
 
 // ---------------------------------------------------------------------------
-// Test 3: cancel is idempotent — second DELETE (404) returns Ok
+// Test 3: cancel is idempotent: second DELETE (404) returns Ok
 // ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "live fixture"]
 async fn cancel_listing_request_idempotent() {
-    // Run against the floor version only — the idempotency is client-side
+    // Run against the floor version only: the idempotency is client-side
     // logic, not version-specific NiFi behavior.
     let version = *FIXTURE_VERSIONS
         .first()
@@ -243,13 +242,13 @@ async fn cancel_listing_request_idempotent() {
         .clone()
         .unwrap_or_else(|| panic!("no request id on {version}"));
 
-    // First cancel — should succeed.
+    // First cancel: should succeed.
     queues::cancel_listing_request(&client, &queue_id, &request_id)
         .await
         .unwrap_or_else(|e| panic!("first cancel on {version} failed: {e:?}"));
     eprintln!("  first cancel ok");
 
-    // Second cancel — the request is gone; NiFi returns 404, which
+    // Second cancel. The request is gone; NiFi returns 404, which
     // `cancel_listing_request` maps to Ok(()) (best-effort cleanup).
     queues::cancel_listing_request(&client, &queue_id, &request_id)
         .await

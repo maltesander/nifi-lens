@@ -1,7 +1,7 @@
 //! Tracks which views are currently subscribed to each cluster
 //! endpoint. Writers live on the UI task; readers are the per-endpoint
 //! fetch tasks. Cross-task handshake is an `Arc<AtomicUsize>` per
-//! endpoint — lock-free, and preserves the "state mutated only on the
+//! endpoint: lock-free, and preserves the "state mutated only on the
 //! UI task" invariant.
 
 use std::collections::{HashMap, HashSet};
@@ -11,8 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::app::state::ViewId;
 use crate::cluster::ClusterEndpoint;
 
-/// Subscriber identity. v0.1 needs only `ViewId`; the newtype leaves
-/// room for future subscribers without churning the public surface.
+/// Subscriber identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SubscriberId(pub ViewId);
 

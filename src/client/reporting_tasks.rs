@@ -32,7 +32,7 @@ pub struct ReportingTaskRow {
     pub validation_status: ValidationStatus,
     pub validation_errors: Vec<String>,
     pub comments: Option<String>,
-    /// `None` value means the property is sensitive — NiFi masks it
+    /// `None` value means the property is sensitive: NiFi masks it
     /// server-side and the renderer shows `[sensitive]`.
     pub properties: BTreeMap<String, Option<String>>,
     pub descriptors: BTreeMap<String, ReportingTaskPropertyDescriptor>,
@@ -47,7 +47,7 @@ pub enum ReportingTaskState {
 
 impl ReportingTaskState {
     /// Map the NiFi wire string. Unknown values warn and fall back to
-    /// `Stopped` — mirrors `ProcessorStatus::from_wire` discipline.
+    /// `Stopped`, mirrors `ProcessorStatus::from_wire` discipline.
     pub fn from_wire(raw: &str) -> Self {
         if raw.eq_ignore_ascii_case("RUNNING") {
             Self::Running
@@ -104,7 +104,7 @@ impl ReportingTasksSnapshot {
     /// Map the wire-level `ReportingTasksEntity` into our typed snapshot.
     /// Sensitive properties (per descriptor) have their value masked to
     /// `None` so renderers show `[sensitive]`.
-    pub fn from_entity(entity: nifi_rust_client::dynamic::types::ReportingTasksEntity) -> Self {
+    pub fn from_entity(entity: nifi_rust_client::types::ReportingTasksEntity) -> Self {
         let tasks = entity
             .reporting_tasks
             .unwrap_or_default()
@@ -144,9 +144,7 @@ impl ReportingTasksSnapshot {
 }
 
 impl ReportingTaskRow {
-    pub fn from_entity(
-        entity: nifi_rust_client::dynamic::types::ReportingTaskEntity,
-    ) -> Option<Self> {
+    pub fn from_entity(entity: nifi_rust_client::types::ReportingTaskEntity) -> Option<Self> {
         let component = entity.component?;
         let id = component.id.clone().or(entity.id)?;
 
@@ -185,12 +183,18 @@ impl ReportingTaskRow {
             id,
             name: component.name.unwrap_or_default(),
             task_type: component.r#type.unwrap_or_default(),
-            state: ReportingTaskState::from_wire(component.state.as_deref().unwrap_or("")),
+            state: ReportingTaskState::from_wire(
+                component.state.as_ref().map(|v| v.as_str()).unwrap_or(""),
+            ),
             scheduling_strategy: component.scheduling_strategy.unwrap_or_default(),
             scheduling_period: component.scheduling_period.unwrap_or_default(),
             active_thread_count: component.active_thread_count.unwrap_or(0).max(0) as u32,
             validation_status: ValidationStatus::from_wire(
-                component.validation_status.as_deref().unwrap_or(""),
+                component
+                    .validation_status
+                    .as_ref()
+                    .map(|v| v.as_str())
+                    .unwrap_or(""),
             ),
             validation_errors: component.validation_errors.unwrap_or_default(),
             comments: component.comments.filter(|s| !s.is_empty()),
@@ -305,7 +309,7 @@ mod tests {
 
     #[test]
     fn from_entity_masks_sensitive_properties() {
-        use nifi_rust_client::dynamic::types::{
+        use nifi_rust_client::types::{
             PropertyDescriptorDto, ReportingTaskDto, ReportingTaskEntity, ReportingTasksEntity,
         };
         use std::collections::HashMap;
@@ -332,11 +336,11 @@ mod tests {
         dto.id = Some("abc".to_string());
         dto.name = Some("PromExporter".to_string());
         dto.r#type = Some("org.x.PrometheusReportingTask".to_string());
-        dto.state = Some("RUNNING".to_string());
+        dto.state = Some("RUNNING".into());
         dto.scheduling_strategy = Some("TIMER_DRIVEN".to_string());
         dto.scheduling_period = Some("30s".to_string());
         dto.active_thread_count = Some(1);
-        dto.validation_status = Some("VALID".to_string());
+        dto.validation_status = Some("VALID".into());
         dto.validation_errors = Some(vec![]);
         dto.properties = Some(props);
         dto.descriptors = Some(descriptors);
@@ -366,7 +370,7 @@ mod tests {
 
     #[test]
     fn from_entity_filters_entries_without_component() {
-        use nifi_rust_client::dynamic::types::{ReportingTaskEntity, ReportingTasksEntity};
+        use nifi_rust_client::types::{ReportingTaskEntity, ReportingTasksEntity};
 
         let mut task_entity = ReportingTaskEntity::default();
         task_entity.id = Some("x".to_string());

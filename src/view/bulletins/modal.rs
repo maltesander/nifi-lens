@@ -8,12 +8,12 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph, Wrap};
+use ratatui::widgets::{Clear, Paragraph};
 
 use crate::theme;
 use crate::view::bulletins::state::{BulletinsState, DetailModalState};
-use crate::widget::search::MatchSpan;
 use crate::widget::severity::severity_style;
+use crate::widget::text::{clock_time, render_wrapped};
 
 const HEADER_ROWS: u16 = 3; // timing line · blank · ids line
 const FOOTER_ROWS: u16 = 2; // blank · hint line
@@ -79,9 +79,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &mut BulletinsState) {
     let body_content_rows = render_body(frame, rows[1], modal);
     render_footer(frame, rows[2], modal);
 
-    modal.scroll.last_viewport_rows = rows[1].height as usize;
-
-    // Scrollbar on the right border of the bordered modal frame —
+    // Scrollbar on the right border of the bordered modal frame,
     // only appears when the wrapped body overflows the viewport.
     crate::widget::scroll::render_vertical_scrollbar(
         frame,
@@ -98,15 +96,15 @@ fn render_header(frame: &mut Frame, area: Rect, modal: &DetailModalState) {
         lines.push(Line::from(Span::styled(
             format!(
                 "first {} · last {} · ×{} occurrences",
-                short_time(&modal.details.first_seen_iso),
-                short_time(&modal.details.last_seen_iso),
+                clock_time(&modal.details.first_seen_iso, ""),
+                clock_time(&modal.details.last_seen_iso, ""),
                 modal.details.count,
             ),
             theme::muted(),
         )));
     } else {
         lines.push(Line::from(Span::styled(
-            format!("at {}", short_time(&modal.details.first_seen_iso)),
+            format!("at {}", clock_time(&modal.details.first_seen_iso, "")),
             theme::muted(),
         )));
     }
@@ -121,72 +119,21 @@ fn render_header(frame: &mut Frame, area: Rect, modal: &DetailModalState) {
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-/// Returns the estimated wrapped-line count of the rendered body so the
-/// caller can drive a scrollbar against it.
+/// Draw the message and return its wrapped row count, for the scrollbar.
 fn render_body(frame: &mut Frame, area: Rect, modal: &mut DetailModalState) -> usize {
-    let body = modal.details.raw_message.clone();
-    let search = modal.search.clone();
-
-    // Build styled lines in pre-wrap coordinates.
-    let mut styled: Vec<Line<'static>> = Vec::new();
-    for (line_idx, line) in body.split('\n').enumerate() {
-        let line_owned = line.to_string();
-        let mut spans: Vec<Span<'static>> = Vec::new();
-        let mut cursor = 0usize;
-
-        if let Some(s) = search.as_ref() {
-            // Find match indices that fall on this pre-wrap line.
-            let per_line: Vec<(usize, &MatchSpan)> = s
-                .matches
-                .iter()
-                .enumerate()
-                .filter(|(_, m)| m.line_idx == line_idx)
-                .collect();
-
-            for (global_idx, m) in per_line {
-                if m.byte_start > cursor {
-                    spans.push(Span::raw(line_owned[cursor..m.byte_start].to_string()));
-                }
-                let hit = line_owned[m.byte_start..m.byte_end].to_string();
-                let style = if s.current == Some(global_idx) {
-                    theme::search_match_active()
-                } else {
-                    theme::search_match()
-                };
-                spans.push(Span::styled(hit, style));
-                cursor = m.byte_end;
-            }
-        }
-
-        if cursor < line_owned.len() {
-            spans.push(Span::raw(line_owned[cursor..].to_string()));
-        }
-        if spans.is_empty() {
-            spans.push(Span::raw(""));
-        }
-        styled.push(Line::from(spans));
-    }
-
-    // Auto-scroll so the current match's line is visible.
-    if let Some(s) = search.as_ref()
-        && let Some(idx) = s.current
-        && let Some(m) = s.matches.get(idx)
-    {
-        modal.scroll.scroll_to_visible(m.line_idx);
-    }
-
-    // Clamp scroll offset against estimated wrapped rows.
-    let estimated_rows = estimate_wrapped_rows(&body, area.width as usize);
-    modal.scroll.clamp_to_content(estimated_rows);
-
-    frame.render_widget(
-        Paragraph::new(styled)
-            .wrap(Wrap { trim: false })
-            .scroll((modal.scroll.offset as u16, 0)),
+    let lines: Vec<Line<'_>> = modal
+        .details
+        .raw_message
+        .split('\n')
+        .map(Line::from)
+        .collect();
+    render_wrapped(
+        frame,
         area,
-    );
-
-    estimated_rows
+        &lines,
+        &mut modal.scroll,
+        modal.search.as_mut(),
+    )
 }
 
 fn render_footer(frame: &mut Frame, area: Rect, modal: &DetailModalState) {
@@ -219,7 +166,7 @@ fn render_footer(frame: &mut Frame, area: Rect, modal: &DetailModalState) {
         };
         if show_search_strip && let Some(s) = modal.search.as_ref() {
             // `render_search_strip` adds a `(n/m)` match counter while
-            // typing and `(0 matches)` once committed with no hits —
+            // typing and `(0 matches)` once committed with no hits,
             // matches the version-control / parameter-context modal
             // surface so the user gets the same zero-match feedback
             // everywhere they search.
@@ -245,25 +192,6 @@ fn render_footer(frame: &mut Frame, area: Rect, modal: &DetailModalState) {
     }
 }
 
-/// Approximate wrap-aware row count for `body` rendered at `width`.
-/// Used only for upward-clamping `scroll_offset`. Over-estimates are
-/// harmless (scroll shows blanks at the bottom); under-estimates would
-/// pin content off-screen, so we err on the side of generous.
-pub(crate) fn estimate_wrapped_rows(body: &str, width: usize) -> usize {
-    if body.is_empty() {
-        return 0;
-    }
-    if width == 0 {
-        return body.lines().count();
-    }
-    body.lines()
-        .map(|l| {
-            let chars = l.chars().count();
-            if chars == 0 { 1 } else { chars.div_ceil(width) }
-        })
-        .sum()
-}
-
 fn severity_title(sev: &crate::client::Severity) -> &'static str {
     match sev {
         crate::client::Severity::Error => "ERROR",
@@ -273,38 +201,9 @@ fn severity_title(sev: &crate::client::Severity) -> &'static str {
     }
 }
 
-/// Extract HH:MM:SS from an ISO-8601 / RFC-3339 timestamp. Returns
-/// `"--:--:--"` on parse failure.
-fn short_time(iso: &str) -> String {
-    let Some(dt) = crate::timestamp::parse_nifi_timestamp(iso) else {
-        return "--:--:--".to_string();
-    };
-    let t = dt.time();
-    format!("{:02}:{:02}:{:02}", t.hour(), t.minute(), t.second())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn estimate_wrapped_rows_handles_empty_and_blank_lines() {
-        assert_eq!(estimate_wrapped_rows("", 80), 0);
-        // "\n\n".lines() yields ["", ""] → 2 rows (each empty line maps to 1)
-        assert_eq!(estimate_wrapped_rows("\n\n", 80), 2);
-    }
-
-    #[test]
-    fn estimate_wrapped_rows_breaks_by_width() {
-        assert_eq!(estimate_wrapped_rows("abcdefghij", 5), 2);
-        assert_eq!(estimate_wrapped_rows("abcdefghij", 10), 1);
-        assert_eq!(estimate_wrapped_rows("abcdefghij", 3), 4);
-    }
-
-    #[test]
-    fn estimate_wrapped_rows_width_zero_falls_back_to_line_count() {
-        assert_eq!(estimate_wrapped_rows("a\nb\nc", 0), 3);
-    }
 
     #[test]
     fn modal_renders_short_message() {
@@ -460,7 +359,7 @@ mod tests {
         insta::assert_debug_snapshot!("modal_search_input_strip", terminal.backend().buffer());
     }
 
-    /// Committed search with zero matches must render `(0 matches)` —
+    /// Committed search with zero matches must render `(0 matches)`,
     /// the user needs explicit feedback that their query missed,
     /// otherwise the modal looks identical to a successful committed
     /// search but with no highlights.

@@ -4,7 +4,7 @@ use nifi_lens::client::{
     ConnectionDetail, ControllerServiceDetail, NifiClient, NodeKind, ProcessGroupDetail,
     ProcessorDetail,
 };
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -36,7 +36,6 @@ fn ctx(url: String) -> ResolvedContext {
             username: "admin".into(),
             password: "anything".into(),
         },
-        version_strategy: VersionStrategy::Closest,
         insecure_tls: true,
         ca_cert_path: None,
         proxied_entities_chain: None,
@@ -439,8 +438,12 @@ async fn version_information_returns_summary_on_versioned_pg() {
         .await;
 
     let client = NifiClient::connect(&ctx(server.uri())).await.unwrap();
-    let summary = client.version_information("pg-1").await.unwrap();
-    use nifi_rust_client::dynamic::types::VersionControlInformationDtoState;
+    let summary = client
+        .version_information_optional("pg-1")
+        .await
+        .unwrap()
+        .expect("versioned");
+    use nifi_rust_client::types::VersionControlInformationDtoState;
     assert_eq!(summary.state, VersionControlInformationDtoState::Stale);
     assert_eq!(summary.registry_name.as_deref(), Some("ops-registry"));
     assert_eq!(summary.bucket_name.as_deref(), Some("ops"));

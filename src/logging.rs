@@ -25,7 +25,7 @@ type DynLayer = Box<dyn tracing_subscriber::Layer<Registry> + Send + Sync>;
 /// Handle for toggling the stderr layer on and off (used by the terminal guard).
 ///
 /// `Clone`-able (via `Arc`) so it can be shared between the `TerminalGuard`
-/// drop impl and the panic hook — both need to restore stderr on exit.
+/// drop impl and the panic hook, both need to restore stderr on exit.
 #[derive(Clone)]
 pub struct StderrToggle {
     inner: std::sync::Arc<StderrToggleInner>,
@@ -79,6 +79,18 @@ fn resolve_no_color(cli_no_color: bool, env_no_color: Option<&std::ffi::OsStr>) 
     cli_no_color || matches!(env_no_color, Some(v) if !v.is_empty())
 }
 
+/// Turn a level or a full `tracing` filter into filter directives. A plain level
+/// applies to nifi-lens; the API client then only logs warnings.
+fn filter_directives(raw: &str) -> String {
+    if raw.contains(['=', ',']) {
+        raw.to_string()
+    } else if raw.eq_ignore_ascii_case("off") {
+        "off".to_string()
+    } else {
+        format!("nifi_lens={raw},nifi_rust_client=warn")
+    }
+}
+
 /// Initialize logging. Returns a (worker guard, stderr toggle) tuple; the
 /// guard must stay alive for the whole process lifetime or logs will be
 /// lost on shutdown.
@@ -112,7 +124,7 @@ pub fn init(args: &Args) -> Result<(WorkerGuard, StderrToggle), NifiLensError> {
     } else {
         "info".to_string()
     };
-    let filter_str = format!("nifi_lens={level}");
+    let filter_str = filter_directives(&level);
     let env_filter = EnvFilter::try_new(&filter_str).map_err(|err| NifiLensError::LoggingInit {
         source: Box::new(err),
     })?;
@@ -145,7 +157,7 @@ pub fn init(args: &Args) -> Result<(WorkerGuard, StderrToggle), NifiLensError> {
     //   **global** pre-filter: events that do not match `nifi_lens=<level>`
     //   are short-circuited before reaching either the file layer or the
     //   stderr reload layer. Do NOT additionally use `.with_filter()` on
-    //   either inner layer for the same filter — it would double-filter.
+    //   either inner layer for the same filter: it would double-filter.
     Registry::default()
         .with(stderr_reload)
         .with(file_layer)
@@ -158,7 +170,7 @@ pub fn init(args: &Args) -> Result<(WorkerGuard, StderrToggle), NifiLensError> {
     Ok((worker_guard, stderr_toggle))
 }
 
-/// Daily file basename — `tracing-appender` appends `.YYYY-MM-DD`.
+/// Daily file basename: `tracing-appender` appends `.YYYY-MM-DD`.
 const LOG_FILE_PREFIX: &str = "nifilens.log";
 
 /// Maximum number of rotated daily log files to keep.
@@ -185,7 +197,7 @@ fn create_log_dir(log_dir: &std::path::Path) -> Result<(), NifiLensError> {
 }
 
 /// Sweep `dir` for files starting with `prefix` and keep only the
-/// `keep` most recent (by mtime). Best-effort — failures are silently
+/// `keep` most recent (by mtime). Best-effort: failures are silently
 /// ignored: a stale file is preferable to refusing to start the TUI.
 fn prune_log_files(dir: &std::path::Path, prefix: &str, keep: usize) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -207,7 +219,7 @@ fn prune_log_files(dir: &std::path::Path, prefix: &str, keep: usize) {
         return;
     }
     // Newest first; drop everything past `keep`.
-    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.sort_by_key(|f| std::cmp::Reverse(f.1));
     for (path, _) in files.into_iter().skip(keep) {
         let _ = std::fs::remove_file(path);
     }
@@ -264,6 +276,21 @@ mod tests {
     }
 
     #[test]
+    fn filter_accepts_levels_and_full_directives() {
+        assert_eq!(
+            filter_directives("debug"),
+            "nifi_lens=debug,nifi_rust_client=warn"
+        );
+        assert_eq!(filter_directives("off"), "off");
+        for raw in ["nifi_lens=debug", "info,hyper=warn"] {
+            assert_eq!(filter_directives(raw), raw);
+        }
+        for raw in ["debug", "off", "nifi_lens=debug", "info,hyper=warn"] {
+            assert!(EnvFilter::try_new(filter_directives(raw)).is_ok(), "{raw}");
+        }
+    }
+
+    #[test]
     fn prune_log_files_keeps_newest_n() {
         use std::time::{Duration, SystemTime};
         let tmp = tempfile::tempdir().unwrap();
@@ -275,7 +302,12 @@ mod tests {
                 .join(format!("nifilens.log.2026-05-{:02}", i + 1));
             std::fs::write(&p, b"x").unwrap();
             let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + i as u64 * 60);
-            filetime::set_file_mtime(&p, filetime::FileTime::from_system_time(mtime)).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(mtime)
+                .unwrap();
             paths.push(p);
         }
         // Unrelated file must not be touched.
@@ -311,7 +343,7 @@ mod tests {
         // Env-only.
         assert!(resolve_no_color(false, Some(OsStr::new("1"))));
         assert!(resolve_no_color(false, Some(OsStr::new("anything"))));
-        // Empty env value — treated as unset per no-color.org.
+        // Empty env value: treated as unset per no-color.org.
         assert!(!resolve_no_color(false, Some(OsStr::new(""))));
         // Both off.
         assert!(!resolve_no_color(false, None));

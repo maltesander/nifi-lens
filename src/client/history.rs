@@ -1,27 +1,24 @@
 //! Helpers for `/flow/history` (action audit) and `/flow/{type}/{id}/status/history`
-//! (sparkline series). PR 1 of the browser-forensics work covers action history;
-//! status-history support is added in PR 2.
+//! (sparkline series).
 
 use std::pin::Pin;
 use std::time::SystemTime;
 
 use nifi_rust_client::NifiError;
-use nifi_rust_client::pagination::{
-    HistoryFilter, HistoryPage, HistoryPaginator, flow_history_dynamic,
-};
+use nifi_rust_client::pagination::{HistoryFilter, HistoryPage, HistoryPaginator, flow_history};
 
 use crate::client::NifiClient;
 use crate::error::NifiLensError;
 
 /// Local alias for the future type used by upstream's
-/// `flow_history_dynamic` closure. Upstream's `BoxedFetchFuture` alias is
+/// `flow_history` closure. Upstream's `BoxedFetchFuture` alias is
 /// crate-private, so the wrapper signature spells the equivalent shape
 /// out by hand.
 type BoxedHistoryFuture<'a> =
     Pin<Box<dyn core::future::Future<Output = Result<HistoryPage, NifiError>> + Send + 'a>>;
 
 /// Component kinds that participate in the Browser detail panes. Used by
-/// the action-history modal to label the source on rows and (in PR 2) to
+/// the action-history modal to label the source on rows and to
 /// dispatch status-history fetches per kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ComponentKind {
@@ -50,10 +47,10 @@ impl ComponentKind {
 /// Build a `HistoryPaginator` filtered by `source_id`. Returns the
 /// paginator unchanged so the caller drives paging themselves.
 ///
-/// Callers must hold the `DynamicClient` reference for the paginator's
-/// lifetime — `next_page` borrows the inner client.
+/// Callers must hold the `NifiClient` reference for the paginator's
+/// lifetime: `next_page` borrows the inner client.
 pub fn flow_actions_paginator<'a>(
-    client: &'a nifi_rust_client::dynamic::DynamicClient,
+    client: &'a nifi_rust_client::NifiClient,
     source_id: &str,
     page_size: u32,
 ) -> HistoryPaginator<impl FnMut(u32, u32) -> BoxedHistoryFuture<'a> + 'a> {
@@ -61,7 +58,7 @@ pub fn flow_actions_paginator<'a>(
         source_id: Some(source_id.to_string()),
         ..HistoryFilter::default()
     };
-    flow_history_dynamic(client, filter, page_size)
+    flow_history(client, filter, page_size)
 }
 
 /// One time-bucket of NiFi status history. NiFi default cadence is one
@@ -77,19 +74,19 @@ pub struct Bucket {
     pub in_count: u64,
     /// `flowFilesOut` metric value. Same clamping.
     pub out_count: u64,
-    /// `flowFilesQueued` metric — populated for ProcessGroup /
+    /// `flowFilesQueued` metric: populated for ProcessGroup /
     /// Connection kinds; `None` for Processor.
     pub queued_count: Option<u64>,
-    /// `taskNanos` metric — populated for Processor kind; `None` for
+    /// `taskNanos` metric: populated for Processor kind; `None` for
     /// ProcessGroup / Connection.
     pub task_time_ns: Option<u64>,
-    /// `totalBytesPerSecond` metric — populated for RemoteProcessGroup
+    /// `totalBytesPerSecond` metric: populated for RemoteProcessGroup
     /// kind; `None` for Processor / PG / Connection. Tracks aggregate
     /// transmit + receive throughput rate.
     pub bytes_per_sec: Option<u64>,
 }
 
-/// Reduced status-history payload — only the metrics the sparkline
+/// Reduced status-history payload, only the metrics the sparkline
 /// strip renders. Buckets are in NiFi-emit order (oldest first, newest
 /// last); the renderer right-aligns and truncates from the left.
 #[derive(Debug, Clone)]
@@ -109,7 +106,7 @@ pub struct StatusHistorySeries {
 /// `NifiLensError::StatusHistoryFetchFailed`.
 ///
 /// `ControllerService` and `Port` kinds return
-/// `NifiLensError::SparklineUnsupportedKind` — there is no
+/// `NifiLensError::SparklineUnsupportedKind`: there is no
 /// `/status/history` endpoint for those component types.
 pub async fn status_history(
     client: &NifiClient,
@@ -147,8 +144,7 @@ pub fn is_status_history_endpoint_missing(err: &NifiLensError) -> bool {
 }
 
 fn map_status_history_error(id: &str, err: NifiError) -> NifiLensError {
-    let dbg = format!("{err:?}");
-    if matches!(err, NifiError::NotFound { .. }) || dbg.contains("404") {
+    if matches!(err, NifiError::NotFound { .. }) {
         return NifiLensError::SparklineEndpointMissing {
             id: id.to_string(),
             source: Box::new(err),
@@ -161,7 +157,7 @@ fn map_status_history_error(id: &str, err: NifiError) -> NifiLensError {
 }
 
 fn reduce_status_history(
-    entity: nifi_rust_client::dynamic::types::StatusHistoryEntity,
+    entity: nifi_rust_client::types::StatusHistoryEntity,
     kind: ComponentKind,
 ) -> StatusHistorySeries {
     let dto = entity.status_history.unwrap_or_default();
@@ -275,12 +271,15 @@ fn reduce_status_history(
 /// across nodes for the same bucket). Metric values are summed across
 /// nodes; missing metrics on a node contribute 0.
 fn aggregate_node_snapshots(
-    nodes: &[nifi_rust_client::dynamic::types::NodeStatusSnapshotsDto],
-) -> Vec<nifi_rust_client::dynamic::types::StatusSnapshotDto> {
-    use nifi_rust_client::dynamic::types::StatusSnapshotDto;
+    nodes: &[nifi_rust_client::types::NodeStatusSnapshotsDto],
+) -> Vec<nifi_rust_client::types::StatusSnapshotDto> {
+    use nifi_rust_client::types::StatusSnapshotDto;
     use std::collections::BTreeMap;
 
-    let mut by_ts: BTreeMap<String, std::collections::HashMap<String, i64>> = BTreeMap::new();
+    // The parsed time comes first in the key, because `MM/DD/YYYY` does not sort
+    // by date as text.
+    type Key = (Option<time::OffsetDateTime>, String);
+    let mut by_ts: BTreeMap<Key, std::collections::HashMap<String, i64>> = BTreeMap::new();
     for node in nodes {
         let Some(snaps) = node.status_snapshots.as_ref() else {
             continue;
@@ -289,7 +288,9 @@ fn aggregate_node_snapshots(
             let Some(ts) = snap.timestamp.as_ref() else {
                 continue;
             };
-            let entry = by_ts.entry(ts.to_string()).or_default();
+            let raw = ts.to_string();
+            let key = (crate::timestamp::parse_nifi_timestamp(&raw), raw);
+            let entry = by_ts.entry(key).or_default();
             if let Some(metrics) = snap.status_metrics.as_ref() {
                 for (k, v) in metrics {
                     if let Some(v) = v {
@@ -301,7 +302,7 @@ fn aggregate_node_snapshots(
     }
     by_ts
         .into_iter()
-        .map(|(ts, metrics)| {
+        .map(|((_, ts), metrics)| {
             let mut snap = StatusSnapshotDto::default();
             snap.timestamp = Some(nifi_rust_client::FlexibleString(ts));
             snap.status_metrics = Some(metrics.into_iter().map(|(k, v)| (k, Some(v))).collect());
@@ -345,6 +346,42 @@ mod tests {
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    #[test]
+    fn node_snapshots_sort_by_date_across_new_year() {
+        use nifi_rust_client::types::{NodeStatusSnapshotsDto, StatusSnapshotDto};
+        let snapshots = ["01/01/2027 00:00:00 UTC", "12/31/2026 23:55:00 UTC"]
+            .into_iter()
+            .map(|ts| StatusSnapshotDto {
+                timestamp: Some(nifi_rust_client::FlexibleString(ts.to_string())),
+                ..Default::default()
+            })
+            .collect();
+        let node = NodeStatusSnapshotsDto {
+            status_snapshots: Some(snapshots),
+            ..Default::default()
+        };
+        let order: Vec<String> = aggregate_node_snapshots(&[node])
+            .into_iter()
+            .filter_map(|s| s.timestamp.map(|t| t.to_string()))
+            .collect();
+        assert_eq!(
+            order,
+            ["12/31/2026 23:55:00 UTC", "01/01/2027 00:00:00 UTC"]
+        );
+    }
+
+    #[test]
+    fn a_404_in_a_component_id_is_not_a_missing_endpoint() {
+        let err = map_status_history_error(
+            "id",
+            NifiError::Api {
+                status: 500,
+                message: "component 4041-404 failed".into(),
+            },
+        );
+        assert!(!is_status_history_endpoint_missing(&err));
+    }
+
     async fn test_client(server: &MockServer) -> Arc<RwLock<NifiClient>> {
         Mock::given(method("GET"))
             .and(path("/nifi-api/flow/about"))
@@ -355,9 +392,9 @@ mod tests {
             .await;
         let inner = nifi_rust_client::NifiClientBuilder::new(&server.uri())
             .expect("builder")
-            .build_dynamic()
-            .expect("dynamic");
-        inner.detect_version().await.expect("detect_version");
+            .build()
+            .expect("client");
+        inner.server_version().await.expect("server_version");
         let version = semver::Version::parse("2.6.0").expect("parse");
         Arc::new(RwLock::new(NifiClient::from_parts(inner, "test", version)))
     }
@@ -412,9 +449,9 @@ mod tests {
             .await;
 
         let client_arc = test_client(&server).await;
-        let guard = client_arc.read().await;
-        // NifiClient: Deref<Target = DynamicClient>, so &guard auto-derefs.
-        let mut p = flow_actions_paginator(&guard, "proc-1", 2);
+        let client = client_arc.read().await.clone();
+        // NifiClient: Deref<Target = NifiClient>, so &client auto-derefs.
+        let mut p = flow_actions_paginator(&client, "proc-1", 2);
         let page1 = p.next_page().await.expect("page1").expect("some");
         assert_eq!(page1.len(), 2);
         assert_eq!(page1[0].id, Some(10));
@@ -456,8 +493,8 @@ mod tests {
             .await;
 
         let client = test_client(&server).await;
-        let guard = client.read().await;
-        let series = status_history(&guard, ComponentKind::Processor, "proc-1")
+        let client = client.read().await.clone();
+        let series = status_history(&client, ComponentKind::Processor, "proc-1")
             .await
             .expect("series");
         assert_eq!(series.buckets.len(), 2);
@@ -486,8 +523,8 @@ mod tests {
             .await;
 
         let client = test_client(&server).await;
-        let guard = client.read().await;
-        let series = status_history(&guard, ComponentKind::ProcessGroup, "pg-1")
+        let client = client.read().await.clone();
+        let series = status_history(&client, ComponentKind::ProcessGroup, "pg-1")
             .await
             .expect("series");
         assert_eq!(series.buckets.len(), 1);
@@ -517,8 +554,8 @@ mod tests {
             .await;
 
         let client = test_client(&server).await;
-        let guard = client.read().await;
-        let series = status_history(&guard, ComponentKind::ProcessGroup, "pg-1")
+        let client = client.read().await.clone();
+        let series = status_history(&client, ComponentKind::ProcessGroup, "pg-1")
             .await
             .expect("series");
         assert_eq!(series.buckets.len(), 1);
@@ -546,8 +583,8 @@ mod tests {
             .await;
 
         let client = test_client(&server).await;
-        let guard = client.read().await;
-        let series = status_history(&guard, ComponentKind::Connection, "conn-1")
+        let client = client.read().await.clone();
+        let series = status_history(&client, ComponentKind::Connection, "conn-1")
             .await
             .expect("series");
         assert_eq!(series.buckets.len(), 1);
@@ -592,8 +629,8 @@ mod tests {
             .await;
 
         let client = test_client(&server).await;
-        let guard = client.read().await;
-        let series = status_history(&guard, ComponentKind::ProcessGroup, "pg-1")
+        let client = client.read().await.clone();
+        let series = status_history(&client, ComponentKind::ProcessGroup, "pg-1")
             .await
             .expect("series");
         assert_eq!(
@@ -627,8 +664,8 @@ mod tests {
             .await;
 
         let client = test_client(&server).await;
-        let guard = client.read().await;
-        let err = status_history(&guard, ComponentKind::Processor, "missing")
+        let client = client.read().await.clone();
+        let err = status_history(&client, ComponentKind::Processor, "missing")
             .await
             .expect_err("404");
         assert!(
@@ -641,9 +678,9 @@ mod tests {
     async fn status_history_unsupported_kind_returns_unsupported_error() {
         let server = MockServer::start().await;
         let client = test_client(&server).await;
-        let guard = client.read().await;
+        let client = client.read().await.clone();
         for kind in [ComponentKind::ControllerService, ComponentKind::Port] {
-            let err = status_history(&guard, kind, "any-id")
+            let err = status_history(&client, kind, "any-id")
                 .await
                 .expect_err("unsupported");
             assert!(
@@ -677,8 +714,8 @@ mod tests {
             .mount(&server)
             .await;
         let client_arc = test_client(&server).await;
-        let guard = client_arc.read().await;
-        let series = status_history(&guard, ComponentKind::RemoteProcessGroup, "rpg-1")
+        let client = client_arc.read().await.clone();
+        let series = status_history(&client, ComponentKind::RemoteProcessGroup, "rpg-1")
             .await
             .expect("ok");
         assert_eq!(series.buckets.len(), 1);

@@ -13,15 +13,15 @@ pub(crate) const EXPANDED_RESULT_CAP: u32 = 5000;
 /// Which filter field is currently being edited, if any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterField {
-    /// `t` — time range (e.g. `"last 15m"`, `"last 1h"`, ISO-8601 range).
+    /// `t`: time range (e.g. `"last 15m"`, `"last 1h"`, ISO-8601 range).
     Time,
-    /// `T` — event type list (comma-separated, e.g. `"DROP,EXPIRE"`).
+    /// `T`: event type list (comma-separated, e.g. `"DROP,EXPIRE"`).
     Types,
-    /// `s` — source component (id or display name).
+    /// `s`: source component (id or display name).
     Source,
-    /// `u` — flowfile UUID.
+    /// `u`: flowfile UUID.
     Uuid,
-    /// `a` — attribute filter (`key=value`).
+    /// `a`: attribute filter (`key=value`).
     Attr,
 }
 
@@ -136,16 +136,11 @@ pub struct EventsState {
     /// Snapshot of the filter value captured on `enter_filter_edit`,
     /// so `cancel_filter_edit` can restore it.
     pub pre_edit_value: Option<String>,
-    /// Discriminator for one-shot vs watch sub-mode. The legacy
-    /// per-query fields (`events`, `status`, `selected_row`, `cap`,
-    /// `filter_edit`, `pre_edit_value`) live alongside this — they
-    /// are inactive in `Watch` mode but not duplicated into the
-    /// variant. Watch-only state lives on `WatchSession` inside
-    /// `Watch(_)`.
+    /// One-shot query or watch. Watch-only state lives in the
+    /// `WatchSession` of `Watch(_)`.
     pub mode: EventsMode,
     /// True iff focus is in the watch-strip predicate input.
-    /// One-shot mode keeps this `false`. Tasks beyond 16 may flip it
-    /// programmatically (e.g., the cross-link arm focusing on entry).
+    /// Always `false` in one-shot mode.
     pub predicate_focus: bool,
     /// True iff a `discard N watched events?` confirm modal is visible.
     /// Set by `request_exit_watch` when the buffer is non-empty;
@@ -180,7 +175,7 @@ impl EventsState {
     }
 
     /// Replace the current mode with `Watch(session)`. Existing
-    /// one-shot fields are left untouched — the user can return to
+    /// one-shot fields are left untouched. The user can return to
     /// them by exiting watch mode.
     pub fn enter_watch_mode(&mut self, session: WatchSession) {
         self.mode = EventsMode::Watch(session);
@@ -229,7 +224,7 @@ impl EventsState {
 
     /// Append a character to the predicate-input buffer. No-op when
     /// focus is elsewhere. The sticky `last_parse_error` chip is left
-    /// intact — it represents the last attempted commit, and clearing
+    /// intact. It represents the last attempted commit, and clearing
     /// it on every keystroke makes it impossible to tell whether the
     /// in-progress edit has fixed the problem (the user only learns
     /// on the next Enter). The error clears in `commit_predicate` on
@@ -299,13 +294,13 @@ impl EventsState {
         true
     }
 
-    /// User answered `y` — drop the buffer and return to one-shot.
+    /// User answered `y`: drop the buffer and return to one-shot.
     pub fn confirm_exit_watch(&mut self) {
         self.exit_watch_pending = false;
         self.exit_watch_mode();
     }
 
-    /// User answered `n` / Esc — keep the session, disarm the modal.
+    /// User answered `n` / Esc, keep the session, disarm the modal.
     pub fn cancel_exit_watch(&mut self) {
         self.exit_watch_pending = false;
     }
@@ -399,7 +394,7 @@ impl EventsState {
         }
     }
 
-    /// Number of rows currently visible in the results table — sourced
+    /// Number of rows currently visible in the results table, sourced
     /// from the watch buffer in `Watch` mode and from the one-shot
     /// `events` vec otherwise. The two sources never coexist in one
     /// frame; row-navigation logic uses this to bound `selected_row`
@@ -441,7 +436,7 @@ impl EventsState {
     /// in watch mode the rows are rendered newest-first from
     /// `WatchSession.buffer` (a `VecDeque` with push-back ordering),
     /// so `selected_row = 0` corresponds to the *last* buffer entry.
-    /// One-shot mode uses the legacy `events` vec directly.
+    /// One-shot mode reads the `events` vec directly.
     pub fn selected_event(&self) -> Option<&crate::client::ProvenanceEventSummary> {
         if let Some(w) = self.watch() {
             let i = self.selected_row?;
@@ -454,14 +449,14 @@ impl EventsState {
 
     /// Build a [`ProvenanceQuery`] from the
     /// current filter state. Projects `filters.time` into a NiFi-native
-    /// `MM/dd/yyyy HH:mm:ss UTC` start date (best-effort — empty /
+    /// `MM/dd/yyyy HH:mm:ss UTC` start date (best-effort, empty /
     /// unparseable input falls back to no start filter).
     ///
     /// NiFi 2.x rejects start/end dates without a named timezone suffix
     /// with `400 "Message body is malformed"`, and it parses the suffix
     /// via `java.util.TimeZone.getTimeZone`, which accepts `UTC`,
     /// `GMT`, or any IANA zone name. We always emit UTC because the
-    /// window math is computed in UTC internally — converting to local
+    /// window math is computed in UTC internally, converting to local
     /// would require re-embedding a timezone the server also has to
     /// recognize.
     pub fn build_query(&self) -> crate::client::ProvenanceQuery {
@@ -497,7 +492,7 @@ impl EventsState {
 ///
 /// Supported units: `m` (minutes), `h` (hours), `d` (days). Returns
 /// `None` on unparseable input. Empty / whitespace strings return
-/// `None` — the caller treats that as "no start filter".
+/// `None`. The caller treats that as "no start filter".
 fn parse_time_window(s: &str) -> Option<time::Duration> {
     let s = s.trim();
     let rest = s.strip_prefix("last ")?;
@@ -506,11 +501,12 @@ fn parse_time_window(s: &str) -> Option<time::Duration> {
     let num_str = &rest[..rest.len() - unit_char.len_utf8()];
     let n: i64 = num_str.trim().parse().ok()?;
     match unit_char {
-        'm' => Some(time::Duration::minutes(n)),
-        'h' => Some(time::Duration::hours(n)),
-        'd' => Some(time::Duration::days(n)),
+        'm' => n.checked_mul(60),
+        'h' => n.checked_mul(3_600),
+        'd' => n.checked_mul(86_400),
         _ => None,
     }
+    .map(time::Duration::seconds)
 }
 
 /// Reducer: fold an [`EventsPayload`](crate::event::EventsPayload) into state.
@@ -588,7 +584,16 @@ pub fn apply_payload(state: &mut EventsState, payload: crate::event::EventsPaylo
             }
             state.status = EventsQueryStatus::Failed { error };
         }
-        // Watch-mode payloads — delegated to the watch reducer in
+        EventsPayload::WatchCursor(cursor) => {
+            if let Some(watch) = state.watch_mut() {
+                watch.cursor = Some(cursor);
+            }
+        }
+        // A restarted worker scans its last second again, so the same
+        // event can arrive twice.
+        EventsPayload::WatchMatch { ref summary, .. }
+            if state.watch().is_some_and(|w| w.has_event(summary)) => {}
+        // Watch-mode payloads, delegated to the watch reducer in
         // `crate::view::events::handle_watch_payload`.
         EventsPayload::WatchMatch { .. }
         | EventsPayload::WatchTick { .. }
@@ -611,7 +616,6 @@ pub struct MatchedEvent {
 /// returns events strictly newer than what we've already scanned.
 #[derive(Debug, Clone, Copy)]
 pub struct TailCursor {
-    pub last_event_id: i64,
     pub last_event_time: SystemTime,
 }
 
@@ -635,13 +639,13 @@ pub struct WatchStats {
 }
 
 /// Mode discriminator for the Events tab. `OneShot` is the historical
-/// behaviour — submit a query, await results, render. `Watch` enters
+/// behaviour, submit a query, await results, render. `Watch` enters
 /// the live-tail sub-mode and carries a [`WatchSession`].
 ///
 /// The size disparity between `OneShot` (zero-sized) and
 /// `Watch(WatchSession)` (~320 B) is acceptable: there is exactly one
 /// `EventsMode` per `EventsState`, and `EventsState` itself lives in
-/// a single owned slot on `AppState` — boxing would add a heap hop
+/// a single owned slot on `AppState`, boxing would add a heap hop
 /// for every watch-mode access without saving meaningful memory.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
@@ -650,9 +654,9 @@ pub enum EventsMode {
     Watch(WatchSession),
 }
 
-/// Full state for one active watch — predicate, narrow, rolling
+/// Full state for one active watch, predicate, narrow, rolling
 /// buffer, cursor, status. Lives on `EventsState::mode` when the
-/// tab is in watch mode (mode wrapping arrives in Task 9).
+/// tab is in watch mode.
 #[derive(Debug)]
 pub struct WatchSession {
     pub narrow: ProvenanceQuery,
@@ -672,7 +676,7 @@ pub struct WatchSession {
 impl WatchSession {
     /// Build a fresh `WatchSession` pre-narrowed to a single component
     /// UUID, with an empty predicate and an empty buffer. Used by the
-    /// `w` cross-link from Browser (Task 20) and Tracer (Task 21).
+    /// `w` cross-link from Browser and Tracer.
     ///
     /// Status starts as `Waiting`; the worker's first successful poll
     /// promotes it to `Tailing` via the standard reducer arms.
@@ -707,7 +711,7 @@ impl WatchSession {
     /// prompt the user to add at least one narrow term before the
     /// worker can spawn.
     pub fn from_query(narrow: ProvenanceQuery, buffer_cap: usize) -> Self {
-        let status = if Self::can_start(&narrow, SystemTime::now()) {
+        let status = if Self::can_start(&narrow) {
             WatchStatus::Waiting
         } else {
             WatchStatus::NarrowRequired
@@ -725,14 +729,9 @@ impl WatchSession {
         }
     }
 
-    /// Cost guard: refuse to spawn the worker unless the narrow has
-    /// at least one of (component, flow-file UUID, non-empty event
-    /// types, non-blank start time). `now` is injected to keep the
-    /// function pure for tests and to leave room for a future
-    /// "start_time within 24h" gate (the spec mentions 24h as a UX
-    /// hint; the runtime gate accepts any non-blank start_time as
-    /// deliberate).
-    pub fn can_start(narrow: &ProvenanceQuery, now: SystemTime) -> bool {
+    /// Cost guard: a watch needs at least one of component, flow file UUID,
+    /// event types or start time, so that it does not read every event.
+    pub fn can_start(narrow: &ProvenanceQuery) -> bool {
         if narrow.component_id.is_some() {
             return true;
         }
@@ -747,29 +746,36 @@ impl WatchSession {
         {
             return true;
         }
-        let _ = now;
         false
     }
 
-    /// Append a new matched event to the rolling buffer. If the buffer
-    /// is at `buffer_cap`, drop the oldest — *unless* `focused_row`
-    /// names index 0, in which case drop the second-oldest. This
-    /// prevents the user's cursor from jumping under their finger
-    /// while they investigate a row.
-    ///
-    /// When `buffer_cap` is 1 there is no second-oldest entry to fall
-    /// back to, so the focused row is dropped normally.
-    pub fn push_event(&mut self, ev: MatchedEvent, focused_row: Option<usize>) {
-        if self.buffer.len() >= self.buffer_cap {
-            let trim_idx = if focused_row == Some(0) && self.buffer.len() >= 2 {
-                1
-            } else {
-                0
-            };
-            self.buffer.remove(trim_idx);
+    /// True when `event` is already in the buffer. Event ids are counted
+    /// per node, so the flowfile and time are compared too.
+    fn has_event(&self, event: &ProvenanceEventSummary) -> bool {
+        self.buffer.iter().rev().any(|m| {
+            m.summary.event_id == event.event_id
+                && m.summary.flow_file_uuid == event.flow_file_uuid
+                && m.summary.event_time_iso == event.event_time_iso
+        })
+    }
+
+    /// Append a matched event and drop the oldest one when the buffer is
+    /// full. `selected` is the selected row, counted from the newest event.
+    /// Returns the row that shows the same event afterwards. The selected
+    /// event is never the one dropped, unless it is the only one.
+    pub fn push_event(&mut self, ev: MatchedEvent, selected: Option<usize>) -> Option<usize> {
+        let mut selected = selected;
+        let len = self.buffer.len();
+        if len >= self.buffer_cap {
+            let keep_oldest = len >= 2 && selected == Some(len - 1);
+            self.buffer.remove(usize::from(keep_oldest));
             self.stats.trimmed_total = self.stats.trimmed_total.saturating_add(1);
+            if keep_oldest {
+                selected = Some(len - 2);
+            }
         }
         self.buffer.push_back(ev);
+        selected.map(|row| (row + 1).min(self.buffer.len() - 1))
     }
 }
 
@@ -812,7 +818,7 @@ mod tests {
 
     #[test]
     fn editing_predicate_keeps_sticky_error_until_recommit() {
-        // Edits to the buffer must NOT clear `last_parse_error` —
+        // Edits to the buffer must NOT clear `last_parse_error`,
         // the chip is the user's only signal that the previous commit
         // failed. Clearing on every keystroke makes it impossible to
         // tell whether an in-progress edit fixes the problem (the
@@ -837,7 +843,7 @@ mod tests {
             "pop must leave the sticky error visible"
         );
 
-        // Replace with a valid predicate and commit — only then does
+        // Replace with a valid predicate and commit, only then does
         // the chip clear.
         if let Some(w) = s.watch_mut() {
             w.predicate_input = "filename = ok".into();
@@ -892,7 +898,7 @@ mod tests {
         assert_eq!(session.buffer_cap, 2000);
         assert!(session.cursor.is_none());
         assert!(matches!(session.status, WatchStatus::Waiting));
-        assert!(WatchSession::can_start(&session.narrow, SystemTime::now()));
+        assert!(WatchSession::can_start(&session.narrow));
     }
 
     #[test]
@@ -964,6 +970,7 @@ mod tests {
         );
         let sample = ProvenanceEventSummary {
             event_id: 1,
+            cluster_node_id: None,
             event_time_iso: "2026-04-13T10:00:00Z".into(),
             event_type: "DROP".into(),
             component_id: "proc-1".into(),
@@ -999,7 +1006,7 @@ mod tests {
         use crate::event::EventsPayload;
         let mut s = EventsState::new();
         s.filters.source = "proc-7".into();
-        // Need to be in Running state for QueryFailed to apply — reducer
+        // Need to be in Running state for QueryFailed to apply, reducer
         // drops mismatched payloads.
         apply_payload(
             &mut s,
@@ -1154,7 +1161,7 @@ mod tests {
         s.cap = 5000;
         s.reset_filters();
         assert_eq!(s.filters, EventsFilters::default());
-        // cap is NOT reset by `r` — only filters. Cap is changed by `L`
+        // cap is NOT reset by `r`, only filters. Cap is changed by `L`
         // and by explicit interactions.
         assert_eq!(s.cap, 5000);
     }
@@ -1232,6 +1239,7 @@ mod tests {
         let mut s = EventsState::new();
         s.events.push(ProvenanceEventSummary {
             event_id: 42,
+            cluster_node_id: None,
             event_time_iso: "t".into(),
             event_type: "DROP".into(),
             component_id: "c".into(),
@@ -1278,6 +1286,7 @@ mod tests {
         assert_eq!(s.current_row_count(), 0);
         s.events.push(ProvenanceEventSummary {
             event_id: 1,
+            cluster_node_id: None,
             event_time_iso: "t".into(),
             event_type: "SEND".into(),
             component_id: "c".into(),
@@ -1299,6 +1308,7 @@ mod tests {
         let mut s = EventsState::new();
         let e = ProvenanceEventSummary {
             event_id: 1,
+            cluster_node_id: None,
             event_time_iso: "2026-04-13T10:00:00Z".into(),
             event_type: "DROP".into(),
             component_id: "p".into(),
@@ -1336,6 +1346,7 @@ mod tests {
         let mut s = EventsState::new();
         let e = ProvenanceEventSummary {
             event_id: 1,
+            cluster_node_id: None,
             event_time_iso: "2026-04-13T10:00:00Z".into(),
             event_type: "DROP".into(),
             component_id: "p".into(),
@@ -1421,7 +1432,7 @@ mod tests {
         let start = q.start_time_iso.expect("default produces a start date");
         assert!(
             start.ends_with(" UTC"),
-            "start date must end with ' UTC' — NiFi rejects bare dates, got {start:?}"
+            "start date must end with ' UTC', NiFi rejects bare dates, got {start:?}"
         );
         // Shape check: 19 chars of `MM/dd/yyyy HH:mm:ss` + ` UTC` = 23.
         assert_eq!(
@@ -1432,7 +1443,6 @@ mod tests {
     }
 
     use crate::client::ProvenanceQuery;
-    use std::time::{Duration, SystemTime};
 
     fn empty_query() -> ProvenanceQuery {
         ProvenanceQuery::default()
@@ -1454,50 +1464,44 @@ mod tests {
 
     #[test]
     fn watch_session_can_start_requires_a_narrow() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_777_640_000);
-        assert!(!WatchSession::can_start(&empty_query(), now));
+        assert!(!WatchSession::can_start(&empty_query()));
     }
 
     #[test]
     fn watch_session_can_start_with_component() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_777_640_000);
-        assert!(WatchSession::can_start(&query_with_component(), now));
+        assert!(WatchSession::can_start(&query_with_component()));
     }
 
     #[test]
     fn watch_session_can_start_with_event_types() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_777_640_000);
-        assert!(WatchSession::can_start(&query_with_event_types(), now));
+        assert!(WatchSession::can_start(&query_with_event_types()));
     }
 
     #[test]
     fn watch_session_can_start_with_flow_file_uuid() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_777_640_000);
         let q = ProvenanceQuery {
             flow_file_uuid: Some("ff-1".into()),
             ..Default::default()
         };
-        assert!(WatchSession::can_start(&q, now));
+        assert!(WatchSession::can_start(&q));
     }
 
     #[test]
     fn watch_session_can_start_with_explicit_start_time() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_777_640_000);
         let q = ProvenanceQuery {
             start_time_iso: Some("2026-04-30T22:00:00Z".into()),
             ..Default::default()
         };
-        assert!(WatchSession::can_start(&q, now));
+        assert!(WatchSession::can_start(&q));
     }
 
     #[test]
     fn watch_session_can_start_rejects_blank_start_time() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_777_640_000);
         let q = ProvenanceQuery {
             start_time_iso: Some("   ".into()),
             ..Default::default()
         };
-        assert!(!WatchSession::can_start(&q, now));
+        assert!(!WatchSession::can_start(&q));
     }
 
     #[test]
@@ -1508,6 +1512,7 @@ mod tests {
         let mut s = EventsState::new();
         let e = ProvenanceEventSummary {
             event_id: 1,
+            cluster_node_id: None,
             event_time_iso: "2026-04-13T10:00:00Z".into(),
             event_type: "DROP".into(),
             component_id: "p".into(),
@@ -1542,6 +1547,7 @@ mod tests {
         MatchedEvent {
             summary: ProvenanceEventSummary {
                 event_id: id,
+                cluster_node_id: None,
                 event_time_iso: format!("t{id}"),
                 event_type: "SEND".into(),
                 component_id: "c".into(),
@@ -1597,8 +1603,8 @@ mod tests {
         for id in 1..=3 {
             s.push_event(matched(id), None);
         }
-        // Buffer is full: [1, 2, 3]; focused index 0 (event 1).
-        s.push_event(matched(4), Some(0));
+        // Rows are newest first, so row 2 is event 1.
+        assert_eq!(s.push_event(matched(4), Some(2)), Some(2));
         let ids: Vec<i64> = s.buffer.iter().map(|m| m.summary.event_id).collect();
         // Should drop event 2 (second-oldest) instead of event 1.
         assert_eq!(ids, vec![1, 3, 4]);
@@ -1611,8 +1617,8 @@ mod tests {
         for id in 1..=3 {
             s.push_event(matched(id), None);
         }
-        // Focused index is 2 (newest) — not the oldest, so normal trim.
-        s.push_event(matched(4), Some(2));
+        // Row 0 is the newest event. It moves down by one.
+        assert_eq!(s.push_event(matched(4), Some(0)), Some(1));
         let ids: Vec<i64> = s.buffer.iter().map(|m| m.summary.event_id).collect();
         assert_eq!(ids, vec![2, 3, 4]);
         assert_eq!(s.stats.trimmed_total, 1);
@@ -1620,8 +1626,6 @@ mod tests {
 
     #[test]
     fn push_event_buffer_cap_one_focused_still_drops_focused() {
-        // Edge case: with buffer_cap = 1, there's no second-oldest to fall
-        // back to — the focused row is the only row, so trim must drop it.
         let mut s = empty_session(1);
         s.push_event(matched(1), None);
         s.push_event(matched(2), Some(0));
@@ -1693,6 +1697,7 @@ mod tests {
     fn summary(id: i64) -> ProvenanceEventSummary {
         ProvenanceEventSummary {
             event_id: id,
+            cluster_node_id: None,
             event_time_iso: format!("t{id}"),
             event_type: "SEND".into(),
             component_id: "c".into(),
@@ -1716,7 +1721,7 @@ mod tests {
         crate::view::events::handle_watch_payload(
             &mut s,
             EventsPayload::WatchMatch {
-                summary: summary(1),
+                summary: Box::new(summary(1)),
                 attrs,
             },
             None,
@@ -1790,11 +1795,11 @@ mod tests {
     #[test]
     fn handle_watch_payload_no_op_when_not_in_watch_mode() {
         let mut s = EventsState::new();
-        // Not in watch mode — payload should be a no-op.
+        // Not in watch mode: payload should be a no-op.
         crate::view::events::handle_watch_payload(
             &mut s,
             EventsPayload::WatchMatch {
-                summary: summary(1),
+                summary: Box::new(summary(1)),
                 attrs: vec![],
             },
             None,
@@ -1807,6 +1812,7 @@ mod tests {
         MatchedEvent {
             summary: ProvenanceEventSummary {
                 event_id: id,
+                cluster_node_id: None,
                 event_time_iso: format!("t{id}"),
                 event_type: "SEND".into(),
                 component_id: "c".into(),
@@ -2020,5 +2026,70 @@ mod tests {
         assert!(matches!(s.mode, EventsMode::Watch(_)));
         assert!(!s.exit_watch_pending);
         assert_eq!(s.watch().unwrap().buffer.len(), 1);
+    }
+
+    #[test]
+    fn watch_cursor_payload_is_stored_on_the_session() {
+        let mut state = watch_state();
+        apply_payload(
+            &mut state,
+            EventsPayload::WatchCursor(TailCursor {
+                last_event_time: SystemTime::UNIX_EPOCH,
+            }),
+        );
+        assert_eq!(
+            state.watch().unwrap().cursor.map(|c| c.last_event_time),
+            Some(SystemTime::UNIX_EPOCH)
+        );
+    }
+
+    #[test]
+    fn a_match_seen_twice_is_buffered_once() {
+        let mut state = watch_state();
+        for id in [1, 2, 1] {
+            apply_payload(
+                &mut state,
+                EventsPayload::WatchMatch {
+                    summary: Box::new(summary(id)),
+                    attrs: vec![],
+                },
+            );
+        }
+        assert_eq!(state.watch().unwrap().buffer.len(), 2);
+    }
+
+    #[test]
+    fn parse_time_window_rejects_overflow() {
+        assert_eq!(parse_time_window("last 999999999999999999d"), None);
+        assert_eq!(parse_time_window("last 9223372036854775807h"), None);
+    }
+
+    #[test]
+    fn build_query_survives_a_window_before_the_calendar_range() {
+        let mut s = EventsState::new();
+        s.filters.time = "last 99999999999d".into();
+        assert_eq!(s.build_query().start_time_iso, None);
+    }
+
+    fn watch_match(id: i64) -> crate::event::EventsPayload {
+        crate::event::EventsPayload::WatchMatch {
+            summary: Box::new(matched(id).summary),
+            attrs: vec![],
+        }
+    }
+
+    #[test]
+    fn new_watch_matches_do_not_move_the_selected_event() {
+        let mut s = EventsState::new();
+        s.enter_watch_mode(empty_session(3));
+        for id in 1..=3 {
+            apply_payload(&mut s, watch_match(id));
+        }
+        // Row 2 is the oldest event (rows are newest first).
+        s.selected_row = Some(2);
+        for id in 4..=6 {
+            apply_payload(&mut s, watch_match(id));
+            assert_eq!(s.selected_event().map(|e| e.event_id), Some(1));
+        }
     }
 }

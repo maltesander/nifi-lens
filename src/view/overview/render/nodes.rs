@@ -216,7 +216,7 @@ fn load_cell_for(node: &crate::client::overview::NodeHealthRow) -> Cell<'static>
 /// Return a cert-expiry chip cell for the trailing column of a node row.
 ///
 /// Rules:
-/// - `None` or probe-failed → empty cell (silent — no data to show).
+/// - `None` or probe-failed → empty cell (silent, no data to show).
 /// - Expired (`delta < 0`) → `cert expired` in red/bold.
 /// - `delta < 7d` → `cert Nd` in red/bold.
 /// - `7d <= delta < 30d` → `cert Nd` in yellow.
@@ -286,7 +286,7 @@ fn node_to_row(
         hb_span,
     ]));
 
-    // Heap / gc / load — collapse to ─── for dead rows.
+    // Heap / gc / load, collapse to ─── for dead rows.
     let (heap_cell, gc_cell, load_cell) = if is_dead {
         let dim = theme::muted();
         (

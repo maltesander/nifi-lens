@@ -14,7 +14,7 @@ pub struct SparklineState {
     /// `AppEvent::SparklineUpdate.kind` against this to drop stale
     /// emits.
     pub kind: ComponentKind,
-    /// Component id (UUID) — same purpose as `kind` for the stale-emit
+    /// Component id (UUID): same purpose as `kind` for the stale-emit
     /// guard.
     pub id: String,
     /// Most-recent series; `None` until the first fetch lands.
@@ -40,7 +40,7 @@ impl SparklineState {
     }
 
     /// Apply a successful series replace. Stale `(kind, id)` mismatches
-    /// return early without modifying state — caller should also guard,
+    /// return early without modifying state, caller should also guard,
     /// but this is defense-in-depth for the brief window between worker
     /// abort and exit.
     pub fn apply_update(&mut self, kind: ComponentKind, id: &str, series: StatusHistorySeries) {

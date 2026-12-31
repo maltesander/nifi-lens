@@ -2,7 +2,7 @@
 //!
 //! Grammar: `attr op literal (AND …)*` with `= / != / =~ / !~` and
 //! `/.../` regex literals. Missing-attribute semantics: `=` / `=~` are
-//! false; `!=` / `!~` are true. Parser is hand-rolled — no `nom` /
+//! false; `!=` / `!~` are true. Parser is hand-rolled, no `nom` /
 //! `serde` dependency.
 
 use regex::Regex;

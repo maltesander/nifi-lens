@@ -1,6 +1,5 @@
 ---
 source: src/view/tracer/modal/mod.rs
-assertion_line: 266
 expression: terminal.backend().buffer()
 ---
 Buffer {
@@ -22,7 +21,7 @@ Buffer {
         "┃                                                                                                  ┃",
         "┃                                                                                                  ┃",
         "┃                                                                                                  ┃",
-        "┃loaded 4.0 MiB · ceiling reached — press 's' to save full content                                 ┃",
+        "┃loaded 4.0 MiB · ceiling reached, press 's' to save full content                                  ┃",
         "┃                                                                                                  ┃",
         "┃[Tab] switch · [/] find · [c] copy · [s] save · [Esc] close                                       ┃",
         "┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛",
@@ -71,7 +70,7 @@ Buffer {
         x: 1, y: 15, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 99, y: 15, fg: Cyan, bg: Reset, underline: Reset, modifier: BOLD,
         x: 1, y: 16, fg: DarkGray, bg: Reset, underline: Reset, modifier: NONE,
-        x: 66, y: 16, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 65, y: 16, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 99, y: 16, fg: Cyan, bg: Reset, underline: Reset, modifier: BOLD,
         x: 1, y: 17, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 99, y: 17, fg: Cyan, bg: Reset, underline: Reset, modifier: BOLD,

@@ -1,10 +1,10 @@
-//! Registry-client + bucket setup. Idempotent — safe to re-run on a
+//! Registry-client + bucket setup. Idempotent: safe to re-run on a
 //! pre-seeded fixture (`--skip-if-seeded` short-circuits before this
 //! anyway, but the underlying operations are idempotent regardless).
 
 use std::collections::HashMap;
 
-use nifi_rust_client::dynamic::DynamicClient;
+use nifi_rust_client::NifiClient;
 
 use crate::error::{Result, SeederError};
 
@@ -15,7 +15,11 @@ const REGISTRY_URL_FOR_NIFI: &str = "http://nifi-registry:18080";
 const REGISTRY_URL_FOR_SEEDER: &str = "http://localhost:18080";
 
 const REGISTRY_CLIENT_NAME: &str = "local-registry";
-const BUCKET_NAME: &str = "nifilens-fixture";
+/// Every NiFi version gets its own bucket. The seeder wipes the bucket first,
+/// which would otherwise delete the flows of the version seeded before.
+fn bucket_name(version: &semver::Version) -> String {
+    format!("nifilens-fixture-{version}")
+}
 
 /// Result of registry setup: caller uses these ids when committing
 /// flows to the registry.
@@ -25,14 +29,14 @@ pub struct RegistryIds {
 }
 
 /// Idempotent registry setup: ensure a NiFi-side registry-client points at
-/// `http://nifi-registry:18080`, and a `nifilens-fixture` bucket exists in
+/// `http://nifi-registry:18080`, and the bucket of this NiFi version exists in
 /// the registry. Returns the registry-client id and bucket id so callers
 /// can commit flows.
-pub async fn seed(client: &DynamicClient) -> Result<RegistryIds> {
+pub async fn seed(client: &NifiClient, version: &semver::Version) -> Result<RegistryIds> {
     tracing::info!("ensuring NiFi-side registry-client");
     let client_id = ensure_registry_client(client).await?;
     tracing::info!("ensuring NiFi-Registry-side bucket");
-    let bucket_id = ensure_bucket().await?;
+    let bucket_id = ensure_bucket(&bucket_name(version)).await?;
     tracing::info!(%bucket_id, "wiping bucket flows for fresh seed");
     wipe_bucket(&bucket_id).await?;
     Ok(RegistryIds {
@@ -94,7 +98,7 @@ async fn wipe_bucket(bucket_id: &str) -> Result<()> {
                 message: format!("DELETE {delete_url}"),
                 source: Box::new(e),
             })?;
-        // 404 means the flow was already gone — accept it. Anything else
+        // 404 means the flow was already gone: accept it. Anything else
         // non-2xx is a real failure.
         if !response.status().is_success() && response.status() != reqwest::StatusCode::NOT_FOUND {
             return Err(SeederError::Api {
@@ -114,7 +118,7 @@ async fn wipe_bucket(bucket_id: &str) -> Result<()> {
     Ok(())
 }
 
-async fn ensure_registry_client(client: &DynamicClient) -> Result<String> {
+async fn ensure_registry_client(client: &NifiClient) -> Result<String> {
     let existing = client
         .controller()
         .get_flow_registry_clients()
@@ -168,17 +172,17 @@ async fn ensure_registry_client(client: &DynamicClient) -> Result<String> {
     let mut props = HashMap::new();
     props.insert("url".to_string(), Some(REGISTRY_URL_FOR_NIFI.to_string()));
 
-    let mut dto = nifi_rust_client::dynamic::types::FlowRegistryClientDto::default();
+    let mut dto = nifi_rust_client::types::FlowRegistryClientDto::default();
     dto.name = Some(REGISTRY_CLIENT_NAME.to_string());
     dto.r#type = entry.r#type.clone();
     dto.bundle = entry.bundle.clone();
     dto.properties = Some(props);
 
-    let mut revision = nifi_rust_client::dynamic::types::RevisionDto::default();
+    let mut revision = nifi_rust_client::types::RevisionDto::default();
     revision.client_id = Some("nifilens-fixture-seeder".to_string());
     revision.version = Some(0);
 
-    let mut body = nifi_rust_client::dynamic::types::FlowRegistryClientEntity::default();
+    let mut body = nifi_rust_client::types::FlowRegistryClientEntity::default();
     body.component = Some(dto);
     body.revision = Some(revision);
 
@@ -197,7 +201,7 @@ async fn ensure_registry_client(client: &DynamicClient) -> Result<String> {
     Ok(id)
 }
 
-async fn ensure_bucket() -> Result<String> {
+async fn ensure_bucket(bucket_name: &str) -> Result<String> {
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()
@@ -227,7 +231,7 @@ async fn ensure_bucket() -> Result<String> {
     })?;
     if let Some(existing) = buckets
         .iter()
-        .find(|b| b.get("name").and_then(|n| n.as_str()) == Some(BUCKET_NAME))
+        .find(|b| b.get("name").and_then(|n| n.as_str()) == Some(bucket_name))
     {
         let id = existing
             .get("identifier")
@@ -236,12 +240,12 @@ async fn ensure_bucket() -> Result<String> {
                 message: "bucket found but has no identifier".into(),
             })?
             .to_string();
-        tracing::info!(%id, name = %BUCKET_NAME, "bucket already present");
+        tracing::info!(%id, name = %bucket_name, "bucket already present");
         return Ok(id);
     }
 
     let create_url = format!("{REGISTRY_URL_FOR_SEEDER}/nifi-registry-api/buckets");
-    let body = serde_json::json!({"name": BUCKET_NAME});
+    let body = serde_json::json!({"name": bucket_name});
     let response = http
         .post(&create_url)
         .json(&body)
@@ -268,6 +272,6 @@ async fn ensure_bucket() -> Result<String> {
             message: "created bucket has no identifier".into(),
         })?
         .to_string();
-    tracing::info!(%id, name = %BUCKET_NAME, "created bucket");
+    tracing::info!(%id, name = %bucket_name, "created bucket");
     Ok(id)
 }

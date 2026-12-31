@@ -1,15 +1,15 @@
 //! Entity-builder helpers. Collapse the verbosity of constructing
-//! `nifi_rust_client::dynamic::types::*Entity` DTOs into small functions
+//! `nifi_rust_client::types::*Entity` DTOs into small functions
 //! that take topology-level parameters.
 //!
-//! Every DTO in the generated bindings is `#[non_exhaustive]` and uses
+//! Every DTO in the generated bindings uses
 //! `Option<T>` for virtually every field, so construction goes through
 //! `Default::default()` followed by field assignments. These helpers
 //! hide that boilerplate behind topology-level signatures.
 
 use std::collections::HashMap;
 
-use nifi_rust_client::dynamic::types;
+use nifi_rust_client::types;
 
 /// Build a `ProcessGroupEntity` suitable for `create_process_group`.
 ///
@@ -90,17 +90,16 @@ pub fn make_connection(
     relationships: Vec<&str>,
 ) -> types::ConnectionEntity {
     // `ConnectableDto` has non-Option `group_id`, `id`, and `r#type`
-    // fields. Since the DTO is `#[non_exhaustive]` we can't use a struct
-    // literal — start from `default()` and overwrite.
+    // fields.
     let mut source = types::ConnectableDto::default();
     source.group_id = source_group_id.to_string();
     source.id = source_id.to_string();
-    source.r#type = source_type.to_string();
+    source.r#type = source_type.into();
 
     let mut destination = types::ConnectableDto::default();
     destination.group_id = destination_group_id.to_string();
     destination.id = destination_id.to_string();
-    destination.r#type = destination_type.to_string();
+    destination.r#type = destination_type.into();
 
     let mut component = types::ConnectionDto::default();
     component.source = Some(source);
@@ -114,11 +113,11 @@ pub fn make_connection(
     revision.version = Some(0);
 
     // `ConnectionEntity.source_type` and `destination_type` are
-    // non-Option `String`s — NiFi requires them at the entity level as
+    // non-Option `String`s. NiFi requires them at the entity level as
     // well as inside the component DTO.
     let mut entity = types::ConnectionEntity::default();
-    entity.source_type = source_type.to_string();
-    entity.destination_type = destination_type.to_string();
+    entity.source_type = source_type.into();
+    entity.destination_type = destination_type.into();
     entity.component = Some(component);
     entity.revision = Some(revision);
     entity
@@ -140,7 +139,7 @@ pub fn make_port(name: &str) -> types::PortEntity {
 
 /// Build a `ReportingTaskEntity`.
 ///
-/// Same pattern as [`make_controller_service`] — `task_type` is the
+/// Same pattern as [`make_controller_service`]: `task_type` is the
 /// fully-qualified Java class name of the reporting task, `properties` is
 /// a flat NiFi property-name -> value map.
 pub fn make_reporting_task(
@@ -166,7 +165,7 @@ pub fn make_reporting_task(
 
 /// Build a `ControllerServiceEntity`.
 ///
-/// Same pattern as [`make_processor`] — `cs_type` is the fully-qualified
+/// Same pattern as [`make_processor`]: `cs_type` is the fully-qualified
 /// Java class name of the controller service, `properties` is a flat
 /// NiFi property-name -> value map.
 pub fn make_controller_service(

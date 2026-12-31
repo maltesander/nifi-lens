@@ -1,7 +1,7 @@
 //! Wiremock test: happy path for NifiClient::connect.
 
 use nifi_lens::client::NifiClient;
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -39,7 +39,6 @@ async fn connect_happy_path_detects_version() {
             username: "admin".into(),
             password: "anything".into(),
         },
-        version_strategy: VersionStrategy::Closest,
         insecure_tls: true, // wiremock is plaintext HTTP
         ca_cert_path: None,
         proxied_entities_chain: None,
@@ -52,10 +51,6 @@ async fn connect_happy_path_detects_version() {
         .await
         .expect("connect should succeed");
     assert_eq!(client.context_name(), "wiremock");
-    // nifi-rust-client 0.7.0 adds V2_9_0 to the dynamic set. When the server
-    // reports "2.9.0" and VersionStrategy::Closest is used, the library now
-    // maps to V2_9_0 exactly. detected_version() therefore reflects the
-    // resolved client version (2.9.0), matching the raw server version.
     assert_eq!(client.detected_version().major, 2);
     assert_eq!(client.detected_version().minor, 9);
     assert_eq!(client.detected_version().patch, 0);

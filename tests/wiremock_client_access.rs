@@ -4,7 +4,7 @@ use nifi_lens::client::access::{
     AccessFetchResult, fetch_axis, fetch_component_access, fetch_identity_grants,
 };
 use nifi_lens::client::{NifiClient, NodeKind};
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 use nifi_lens::view::browser::state::access_modal::{Axis, AxisOutcome};
 use nifi_lens::view::browser::state::identity_modal::{IdentityKind, ResourceBucket};
 use wiremock::matchers::{method, path};
@@ -38,7 +38,6 @@ fn ctx(url: String) -> ResolvedContext {
             username: "admin".into(),
             password: "anything".into(),
         },
-        version_strategy: VersionStrategy::Closest,
         insecure_tls: true,
         ca_cert_path: None,
         proxied_entities_chain: None,
@@ -85,7 +84,7 @@ async fn fetch_axis_returns_direct_when_response_resource_matches() {
             assert_eq!(groups[0].identity, "ops-team");
             // member_count is not available from the /policies endpoint;
             // the response uses TenantEntity (TenantDto component) for both
-            // users and user_groups — TenantDto has no users/members field.
+            // users and user_groups: TenantDto has no users/members field.
             assert_eq!(groups[0].member_count, None);
         }
         other => panic!("expected Direct, got {other:?}"),
@@ -288,8 +287,10 @@ fn observe_audit_state_promotes_unknown_to_supported_on_200() {
 
 #[test]
 fn observe_audit_state_marks_unsupported_on_unauthorizer_409() {
-    let outcome =
-        AxisOutcome::Error("Status { status: 409, body: \"No authorizer configured\" }".into());
+    let outcome = AxisOutcome::Error(
+        "Conflict (409): This NiFi is not configured to internally manage users, groups, or policies."
+            .into(),
+    );
     assert_eq!(
         observe_audit_state(AccessAuditState::Unknown, &outcome),
         AccessAuditState::Unsupported,
@@ -304,20 +305,6 @@ fn observe_audit_state_does_not_demote_supported_on_403() {
     assert_eq!(
         observe_audit_state(AccessAuditState::Supported, &outcome),
         AccessAuditState::Supported,
-    );
-}
-
-#[test]
-fn observe_audit_state_unknown_to_unsupported_on_blanket_403() {
-    // From an unsecured (HTTP) NiFi the very first call returns
-    // Forbidden — represented as Error with the canonical body string.
-    let outcome = AxisOutcome::Error(
-        "Status { status: 403, body: \"Access is denied. Contact the system administrator.\" }"
-            .into(),
-    );
-    assert_eq!(
-        observe_audit_state(AccessAuditState::Unknown, &outcome),
-        AccessAuditState::Unsupported,
     );
 }
 

@@ -4,9 +4,8 @@ use ratatui::style::{Color, Modifier, Style};
 
 /// Canonical placeholder glyph for an absent / not-yet-known value
 /// (em-dash). Use this instead of inventing strings like "none",
-/// "(none)", "-", or `\u{2014}` literals — keeping a single source
-/// of truth means the UI reads consistently and one swap changes
-/// every absent-value cell at once.
+/// "(none)", "-", or `\u{2014}` literals, so that
+/// every absent value looks the same.
 pub const PLACEHOLDER_DASH: &str = "\u{2014}";
 
 pub fn muted() -> Style {
@@ -71,7 +70,7 @@ const SEVERITY_PCT_WARNING: f32 = 75.0;
 /// Maps a percentage (0-100+) to a severity style. Use at render call
 /// sites that currently inline
 /// `match pct { p if p >= SEVERITY_PCT_CRITICAL => ..., ... }`
-/// blocks — Health heap, queue fill, etc.
+/// blocks: Health heap, queue fill, etc.
 pub fn severity_by_pct(pct: f32) -> Style {
     if pct >= SEVERITY_PCT_CRITICAL {
         error()
@@ -126,7 +125,7 @@ pub fn search_match() -> Style {
     Style::default().add_modifier(Modifier::UNDERLINED)
 }
 
-/// Style for the active/focused search match — the one cycled to with
+/// Style for the active/focused search match, the one cycled to with
 /// `n` / `N`. Layered on top of [`search_match`] semantically; this
 /// helper returns the combined style ready to apply directly.
 pub fn search_match_active() -> Style {
@@ -145,7 +144,7 @@ pub fn spark_in() -> Style {
     Style::default().fg(Color::Green)
 }
 
-/// Sparkline color for "out flowfiles" rows. Cyan — distinct from
+/// Sparkline color for "out flowfiles" rows. Cyan, distinct from
 /// the green "in" color while still reading as a successful
 /// throughput signal.
 pub fn spark_out() -> Style {
@@ -153,7 +152,7 @@ pub fn spark_out() -> Style {
 }
 
 /// Sparkline color for the per-kind row 3 (queued count for PG /
-/// connection, task time for processor). Yellow — distinct from
+/// connection, task time for processor). Yellow, distinct from
 /// `warning()` (which carries extra modifiers) but still reading as
 /// "watch this".
 pub fn spark_queued() -> Style {

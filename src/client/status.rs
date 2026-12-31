@@ -89,7 +89,7 @@ impl ControllerServiceState {
     }
 
     /// Style used for CS state labels in the Browser tree + detail
-    /// panes (non-bold variant). Mirrors the legacy mapping: enabled
+    /// panes (non-bold variant). enabled
     /// → success, disabled → disabled, enabling/disabling → info,
     /// anything else → muted.
     pub fn style(self) -> Style {
@@ -102,7 +102,7 @@ impl ControllerServiceState {
     }
 
     /// Bold-variant style used by the CS state badge in detail headers.
-    /// Mirrors the legacy mapping: enabled → success+BOLD, disabled →
+    /// enabled → success+BOLD, disabled →
     /// muted, anything else → warning.
     pub fn badge_style(self) -> Style {
         match self {
@@ -113,7 +113,7 @@ impl ControllerServiceState {
     }
 
     /// Style used for the CS state cell in the Referencing table on
-    /// CS detail panes. Mirrors the legacy mapping: enabled → success,
+    /// CS detail panes. enabled → success,
     /// disabled → disabled, anything else → warning.
     pub fn referencing_style(self) -> Style {
         match self {
@@ -154,7 +154,7 @@ impl PortStatus {
     }
 
     /// Style used for port state labels in headers and identity panes.
-    /// Mirrors the legacy `port::state_style` mapping byte-for-byte:
+    /// Mapping:
     /// running → success+BOLD, stopped → warning, disabled → muted,
     /// anything else (invalid / validating / unknown) → info.
     pub fn style(self) -> Style {
@@ -193,7 +193,7 @@ impl TransmissionStatus {
 
     /// Glyph + style used by the RPG run-icon column. Transmitting uses
     /// the accent ▶; everything else (including unknown) uses the muted
-    /// ■ — we deliberately don't try to interpret intermediate states
+    /// ■. We deliberately don't try to interpret intermediate states
     /// that NiFi doesn't document.
     pub fn icon(self) -> (char, Style) {
         match self {
@@ -258,8 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_icon_matches_legacy_fallback() {
-        // Legacy match fell through to ('\u{25CF}', Style::default()).
+    fn unknown_icon_is_a_plain_dot() {
         let (glyph, style) = ProcessorStatus::Unknown.icon();
         assert_eq!(glyph, '\u{25CF}');
         assert_eq!(style, Style::default());
@@ -458,14 +457,14 @@ mod tests {
 
     #[test]
     fn port_status_styles() {
-        // Running keeps the BOLD modifier from the legacy state_style.
+        // Running keeps the BOLD modifier.
         assert_eq!(
             PortStatus::Running.style(),
             crate::theme::success().add_modifier(Modifier::BOLD)
         );
         assert_eq!(PortStatus::Stopped.style(), crate::theme::warning());
         assert_eq!(PortStatus::Disabled.style(), crate::theme::muted());
-        // Invalid / Validating / Unknown all collapse to the legacy `_` arm: info.
+        // Invalid / Validating / Unknown all render as info.
         assert_eq!(PortStatus::Invalid.style(), crate::theme::info());
         assert_eq!(PortStatus::Validating.style(), crate::theme::info());
         assert_eq!(PortStatus::Unknown.style(), crate::theme::info());

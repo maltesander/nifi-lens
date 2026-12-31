@@ -3,7 +3,7 @@
 //! `#[ignore]`-gated so `cargo test` alone does not touch Docker.
 //!
 //! Two paths exercised:
-//! - 2-node NiFi 2.10.0 cluster: snapshot contains both nodes with
+//! - 2-node NiFi 2.13.0 cluster: snapshot contains both nodes with
 //!   primary / coordinator roles assigned.
 //! - Standalone NiFi 2.6.0: `/controller/cluster` returns HTTP 409
 //!   which `NifiClient::cluster_nodes()` surfaces as an error (the
@@ -13,7 +13,7 @@
 
 use nifi_lens::client::NifiClient;
 use nifi_lens::client::overview::ClusterNodeStatus;
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 
 #[path = "common/mod.rs"]
 mod common;
@@ -28,7 +28,6 @@ fn resolved_ctx(version: &str) -> ResolvedContext {
         name: context_for(version),
         url: format!("https://localhost:{}", port_for(version)),
         auth: ResolvedAuth::Password { username, password },
-        version_strategy: VersionStrategy::Closest,
         insecure_tls: false,
         ca_cert_path: Some(ca_path.into()),
         proxied_entities_chain: None,
@@ -38,31 +37,31 @@ fn resolved_ctx(version: &str) -> ResolvedContext {
     }
 }
 
-/// 2-node 2.10.0 cluster.
+/// 2-node 2.13.0 cluster.
 ///
 /// Fetches `/controller/cluster` once against the cluster fixture.
 /// Asserts: snapshot has 2 rows, exactly one holds the Primary role,
 /// exactly one holds the Cluster Coordinator role (they may be the same
-/// node or different — NiFi assigns both roles arbitrarily), and every
+/// node or different, NiFi assigns both roles arbitrarily), and every
 /// node's `status == Connected`.
 #[tokio::test]
 #[ignore]
-async fn integration_overview_cluster_nodes_populated_2_10_0() {
-    eprintln!("--- integration_overview_cluster_nodes_populated_2_10_0 ---");
-    let ctx = resolved_ctx("2.10.0");
+async fn integration_overview_cluster_nodes_populated_2_13_0() {
+    eprintln!("--- integration_overview_cluster_nodes_populated_2_13_0 ---");
+    let ctx = resolved_ctx("2.13.0");
     let client = NifiClient::connect(&ctx)
         .await
-        .unwrap_or_else(|e| panic!("connect to 2.10.0 failed: {e:?}"));
+        .unwrap_or_else(|e| panic!("connect to 2.13.0 failed: {e:?}"));
 
     let snap = client
         .cluster_nodes()
         .await
-        .unwrap_or_else(|e| panic!("cluster_nodes on 2.10.0 failed: {e:?}"));
+        .unwrap_or_else(|e| panic!("cluster_nodes on 2.13.0 failed: {e:?}"));
 
     assert_eq!(
         snap.rows.len(),
         2,
-        "2.10.0 fixture has 2 cluster nodes; got {} rows: {:?}",
+        "2.13.0 fixture has 2 cluster nodes; got {} rows: {:?}",
         snap.rows.len(),
         snap.rows
     );
@@ -93,7 +92,7 @@ async fn integration_overview_cluster_nodes_populated_2_10_0() {
 /// raw client wrapper surfaces the 409 as an error (the fetcher task
 /// in `src/cluster/fetcher_tasks.rs` translates that specific shape
 /// into an empty snapshot, but that translation is not in scope for
-/// the client wrapper). We assert that the call errors out — silent
+/// the client wrapper). We assert that the call errors out. Silent
 /// success would indicate either a broken fixture or a regression in
 /// error mapping.
 #[tokio::test]
@@ -119,8 +118,8 @@ async fn integration_overview_cluster_nodes_409_standalone_2_6_0() {
     // message text "Only a node connected to a cluster". The test mirrors
     // that detection so a regression in either place fails this test.
     //
-    // NiFi 2.6.0 with nifi-rust-client 0.11.0 surfaces the 409 response as
-    // a `NotFound { message: "Only a node connected to a cluster..." }` —
+    // NiFi 2.6.0 surfaces the 409 response as
+    // a `NotFound { message: "Only a node connected to a cluster..." }`,
     // the debug repr does NOT contain the literal "409".
     let debug_repr = format!("{err:?}");
     assert!(

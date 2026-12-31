@@ -36,7 +36,7 @@ const SEPARATOR: &str = " \u{00B7} ";
 /// separated by ` · ` in muted style. If the combined width exceeds
 /// `area.width`, the dynamic hints area is truncated from the right with
 /// `…` (U+2026). The right cluster (`? help · nifi-lens vX.Y.Z`) is
-/// pinned and never truncates — `?` is the fundamental discoverability
+/// pinned and never truncates, `?` is the fundamental discoverability
 /// anchor, so it must outlive any narrow-terminal pressure.
 /// Empty hints produce no output.
 pub fn render(frame: &mut Frame, area: Rect, hints: &[HintSpan]) {
@@ -294,7 +294,7 @@ mod tests {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
 
-        // Many hints, narrow terminal — hints area must give way to the
+        // Many hints, narrow terminal, hints area must give way to the
         // pinned right cluster (`? help · nifi-lens vX.Y.Z`).
         let hints = vec![
             HintSpan {
@@ -345,7 +345,7 @@ mod tests {
                 enabled: true,
             },
         ];
-        // 40 columns — the version eats ~16-17 columns plus padding, the
+        // 40 columns: the version eats ~16-17 columns plus padding, the
         // remaining ~23 columns must truncate the hint list.
         let backend = TestBackend::new(40, 1);
         let mut term = Terminal::new(backend).unwrap();

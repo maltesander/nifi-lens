@@ -22,7 +22,7 @@ use crate::client::tracer::{AttributeTriple, ContentRender, ContentSide};
 use crate::theme;
 use crate::view::tracer::state::{
     AttributeClass, AttributeDiffMode, ContentPane, DetailTab, EntryState, EventDetail,
-    LatestEventsView, LineageFocus, LineageRunningState, LineageView, TracerMode, TracerState,
+    LineageFocus, LineageRunningState, LineageView, TracerMode, TracerState,
 };
 use crate::widget::modal::LOADING_LABEL;
 use crate::widget::panel::Panel;
@@ -83,12 +83,6 @@ pub fn render(
             let detail_inner = detail_block.inner(rows[1]);
             frame.render_widget(detail_block, rows[1]);
             render_lineage_detail(frame, detail_inner, view);
-        }
-        TracerMode::LatestEvents(view) => {
-            let block = Panel::new(" Tracer — Latest Events ").into_block();
-            let inner = block.inner(area);
-            frame.render_widget(block, area);
-            render_latest_events(frame, inner, view, state.last_error.as_deref(), now, cfg);
         }
     }
 }
@@ -242,7 +236,8 @@ fn render_lineage_timeline(
 
             // Build enrichment spans from the detail cache.
             let enrichment = lineage_enrichment_spans(
-                view.loaded_details.get(&e.event_id),
+                view.loaded_details
+                    .get(&(e.event_id, e.cluster_node_id.clone())),
                 is_fail,
                 is_selected,
             );
@@ -418,7 +413,7 @@ fn render_detail_tab_bar(
     frame.render_widget(Paragraph::new(line), area);
 }
 
-/// Style helper — maps an [`AttributeClass`] onto the diff palette:
+/// Style helper: maps an [`AttributeClass`] onto the diff palette:
 /// added→green, updated→yellow, deleted→red, unchanged→grey.
 fn attribute_row_style(class: AttributeClass) -> Style {
     match class {
@@ -673,7 +668,7 @@ fn render_content_panel(
     frame.render_widget(block, area);
 
     // Split the body into explicit Lines so `Paragraph::scroll` steps
-    // line-by-line — wrapping a multi-line String in a single Span
+    // line-by-line, wrapping a multi-line String in a single Span
     // would flatten embedded `\n` into spaces.
     let body_lines: Vec<Line> = body_text
         .lines()
@@ -686,129 +681,6 @@ fn render_content_panel(
     };
     let para = Paragraph::new(body).scroll((scroll, 0));
     frame.render_widget(para, inner);
-}
-
-// ── LatestEvents ──────────────────────────────────────────────────────────────
-
-fn render_latest_events(
-    frame: &mut Frame,
-    area: Rect,
-    view: &LatestEventsView,
-    last_error: Option<&str>,
-    now: time::OffsetDateTime,
-    cfg: &crate::timestamp::TimestampConfig,
-) {
-    let rows = crate::layout::split_header_body_footer(area, 1, 1);
-
-    // Component label header.
-    let header = Paragraph::new(Line::from(vec![
-        Span::styled("Component: ", theme::muted()),
-        Span::styled(view.component_label.clone(), theme::accent()),
-    ]));
-    frame.render_widget(header, rows[0]);
-
-    // Event list (or placeholder).
-    if view.loading {
-        let placeholder = Paragraph::new(Span::styled(LOADING_LABEL, theme::muted()))
-            .alignment(Alignment::Center);
-        let mid = rows[1].height.saturating_sub(1) / 2;
-        let spot = Rect {
-            x: rows[1].x,
-            y: rows[1].y + mid,
-            width: rows[1].width,
-            height: 1,
-        };
-        frame.render_widget(placeholder, spot);
-    } else if view.events.is_empty() {
-        let placeholder = Paragraph::new(Span::styled(
-            "no recent events cached for this component",
-            theme::muted(),
-        ))
-        .alignment(Alignment::Center);
-        let mid = rows[1].height.saturating_sub(1) / 2;
-        let spot = Rect {
-            x: rows[1].x,
-            y: rows[1].y + mid,
-            width: rows[1].width,
-            height: 1,
-        };
-        frame.render_widget(placeholder, spot);
-    } else {
-        render_event_table(frame, rows[1], view, now, cfg);
-    }
-
-    // Footer.
-    let footer_text = if let Some(err) = last_error {
-        Paragraph::new(Span::styled(err.to_string(), theme::error()))
-    } else {
-        Paragraph::new(Span::styled(
-            "Enter trace flowfile · Esc back · r refresh · c copy uuid · ? help",
-            theme::muted(),
-        ))
-    };
-    frame.render_widget(footer_text, rows[2]);
-}
-
-fn render_event_table(
-    frame: &mut Frame,
-    area: Rect,
-    view: &LatestEventsView,
-    now: time::OffsetDateTime,
-    cfg: &crate::timestamp::TimestampConfig,
-) {
-    let visible_rows = area.height as usize;
-    let scroll_offset = if visible_rows == 0 || view.selected < visible_rows {
-        0
-    } else {
-        view.selected + 1 - visible_rows
-    };
-
-    let window_end = view.events.len().min(scroll_offset + visible_rows);
-    let window = &view.events[scroll_offset..window_end];
-    let selected_in_window = view.selected.saturating_sub(scroll_offset);
-
-    let table_rows: Vec<Row> = window
-        .iter()
-        .enumerate()
-        .map(|(idx, e)| {
-            let style = if idx == selected_in_window {
-                theme::cursor_row()
-            } else {
-                Style::default()
-            };
-            let marker = if idx == selected_in_window { ">" } else { " " };
-            let time = format_tracer_time(&e.event_time_iso, now, cfg, false);
-            let uuid_short = short_uuid(&e.flow_file_uuid);
-            let relationship = e
-                .relationship
-                .as_deref()
-                .unwrap_or(theme::PLACEHOLDER_DASH)
-                .to_string();
-            let details = e.details.as_deref().unwrap_or("").to_string();
-            Row::new(vec![
-                Cell::from(marker),
-                Cell::from(time),
-                Cell::from(e.event_type.clone()),
-                Cell::from(uuid_short),
-                Cell::from(relationship),
-                Cell::from(details),
-            ])
-            .style(style)
-        })
-        .collect();
-
-    let table = Table::new(
-        table_rows,
-        [
-            Constraint::Length(1),
-            Constraint::Length(16), // Mon DD HH:MM:SS (15) + 1 space
-            Constraint::Length(16),
-            Constraint::Length(13),
-            Constraint::Length(16),
-            Constraint::Fill(1),
-        ],
-    );
-    frame.render_widget(table, area);
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -837,7 +709,6 @@ fn format_tracer_time(
     }
 }
 
-/// Truncates `s` to at most `max_chars` Unicode scalar values.
 /// Builds the enrichment `Line` for a lineage timeline row.
 ///
 /// Shows:
@@ -937,16 +808,12 @@ fn lineage_enrichment_spans<'a>(
     Line::from(spans)
 }
 
+/// `s` cut to at most `max_chars` characters.
 fn truncate(s: &str, max_chars: usize) -> &str {
     match s.char_indices().nth(max_chars) {
         Some((byte_idx, _)) => &s[..byte_idx],
         None => s,
     }
-}
-
-fn short_uuid(uuid: &str) -> String {
-    // Show first 8 chars of UUID (the first segment).
-    uuid.chars().take(8).collect()
 }
 
 fn horizontal_center(area: Rect, pct: u16) -> Rect {
@@ -986,9 +853,7 @@ mod human_bytes_tests {
 #[cfg(test)]
 mod tests {
     use super::render;
-    use crate::view::tracer::state::{
-        LineageRunningState, TracerMode, TracerState, start_latest_events,
-    };
+    use crate::view::tracer::state::{LineageRunningState, TracerMode, TracerState};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use std::time::{Duration, SystemTime};
@@ -1029,19 +894,10 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_latest_events_loading() {
-        let mut state = TracerState::new();
-        start_latest_events(&mut state, "abc-component-id-123".to_string());
-        insta::assert_snapshot!("latest_events_loading", snap(&state));
-    }
-
-    #[test]
     fn snapshot_lineage_running_low_percent() {
         let mut state = TracerState::new();
         state.mode = TracerMode::LineageRunning(LineageRunningState {
             uuid: "550e8400-e29b-41d4-a716-446655440000".to_string(),
-            query_id: "qry-001".to_string(),
-            cluster_node_id: None,
             percent: 12,
             started_at: SystemTime::now() - Duration::from_secs(2),
             abort: None,
@@ -1061,6 +917,7 @@ mod tests {
     ) -> crate::client::tracer::ProvenanceEventSummary {
         crate::client::tracer::ProvenanceEventSummary {
             event_id: id,
+            cluster_node_id: None,
             event_time_iso: "2026-04-12T10:30:45.123Z".to_string(),
             event_type: event_type.to_string(),
             component_id: "proc-1111-2222-3333-4444".to_string(),

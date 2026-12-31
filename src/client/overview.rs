@@ -1,8 +1,8 @@
-//! Health-tab client wrappers and snapshot types.
+//! Client calls and snapshot types for the Overview tab.
 
 use std::time::Instant;
 
-use nifi_rust_client::dynamic::types::common::StorageUsageDto;
+use nifi_rust_client::types::common::StorageUsageDto;
 use time::OffsetDateTime;
 
 use crate::app::navigation::ListNavigation;
@@ -74,28 +74,6 @@ pub enum Severity {
 }
 
 impl Severity {
-    /// Severity for a connection queue based on fill percentage.
-    pub fn for_queue(fill: u32) -> Self {
-        if fill >= 90 {
-            Self::Red
-        } else if fill >= 60 {
-            Self::Yellow
-        } else {
-            Self::Green
-        }
-    }
-
-    /// Severity for a storage repository based on utilization percentage.
-    pub fn for_repo(util: u32) -> Self {
-        if util >= 90 {
-            Self::Red
-        } else if util >= 70 {
-            Self::Yellow
-        } else {
-            Self::Green
-        }
-    }
-
     /// Severity for node heap based on utilization percentage.
     pub fn for_heap(heap: u32) -> Self {
         if heap >= 90 {
@@ -110,7 +88,7 @@ impl Severity {
 
 /// Cluster-membership state for a single node, from
 /// `/controller/cluster` `NodeDTO.status`. Unknown wire values map to
-/// `Other` — kept unit-typed so the enum stays `Copy`/`Eq`.
+/// `Other`: kept unit-typed so the enum stays `Copy`/`Eq`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClusterNodeStatus {
     Connected,
@@ -161,7 +139,7 @@ pub struct ClusterNodeEvent {
 #[derive(Debug, Clone)]
 pub struct ClusterNodeRow {
     pub node_id: String,
-    /// `"host:apiPort"` — composed identically to `SystemDiagSnapshot`
+    /// `"host:apiPort"`: composed identically to `SystemDiagSnapshot`
     /// node addresses so the Overview reducer can join on this string.
     pub address: String,
     pub status: ClusterNodeStatus,
@@ -218,7 +196,7 @@ impl ClusterNodesSnapshot {
     /// no I/O. Unknown wire statuses become `ClusterNodeStatus::Other`.
     /// Events are truncated to `MAX_NODE_EVENTS`, preserving newest-first
     /// order as NiFi returns them.
-    pub fn from_cluster_dto(dto: &nifi_rust_client::dynamic::types::ClusterDto) -> Self {
+    pub fn from_cluster_dto(dto: &nifi_rust_client::types::ClusterDto) -> Self {
         let rows = dto
             .nodes
             .as_deref()
@@ -330,7 +308,7 @@ impl ListNavigation for NodesState {
 /// Sysdiag is the source of truth for row existence. Cluster data is
 /// joined on `address`; rows whose address doesn't appear in `cluster`
 /// get `cluster = None`. Pass `cluster = None` on standalone NiFi or
-/// before the first cluster-nodes fetch completes — the result is
+/// before the first cluster-nodes fetch completes: the result is
 /// identical to the pre-cluster-nodes behavior.
 pub fn update_nodes(
     state: &mut NodesState,
@@ -361,7 +339,10 @@ pub fn update_nodes(
         .map(|n| {
             let gc_total: u64 = n.gc.iter().map(|g| g.collection_count).sum();
             let gc_millis: u64 = n.gc.iter().map(|g| g.collection_millis).sum();
-            let gc_delta = old_gc.get(n.address.as_str()).map(|prev| gc_total - prev);
+            let gc_delta = old_gc.get(n.address.as_str()).map(|prev| {
+                // The counter starts at 0 again when the node restarts.
+                gc_total.saturating_sub(*prev)
+            });
 
             let heap_percent = if n.heap_max_bytes > 0 {
                 ((n.heap_used_bytes as f64 / n.heap_max_bytes as f64) * 100.0) as u32
@@ -436,7 +417,7 @@ pub fn update_nodes(
 /// - The cluster snapshot has no wall-clock anchor (shouldn't happen
 ///   in practice; defensive), or
 /// - The heartbeat is in the future relative to the anchor (server
-///   clock skew — we don't try to represent negative ages).
+///   clock skew); we don't try to represent negative ages.
 fn compute_heartbeat_age(
     heartbeat_iso: Option<&str>,
     fetched_wall: Option<OffsetDateTime>,
@@ -590,8 +571,8 @@ impl NifiClient {
     }
 
     /// Calls `GET /nifi-api/controller/cluster`. On standalone NiFi the
-    /// server returns HTTP 409 — the fetcher task (`spawn_cluster_nodes`,
-    /// added in a later task) translates that specific shape to an empty
+    /// server returns HTTP 409: the fetcher task (`spawn_cluster_nodes`)
+    /// translates that specific shape to an empty
     /// snapshot rather than a failure. This method surfaces *all* errors;
     /// the shape-detection lives one layer up where it belongs.
     pub async fn cluster_nodes(&self) -> Result<ClusterNodesSnapshot, NifiLensError> {
@@ -732,6 +713,16 @@ mod tests {
         update_nodes(&mut state, &snap2, None, None);
         assert_eq!(state.nodes[0].gc_delta, Some(5));
         assert_eq!(state.nodes[0].gc_collection_count, 15);
+
+        // The node restarted, so its counter starts again.
+        let snap3 = diag_snap(
+            Vec::new(),
+            None,
+            Vec::new(),
+            vec![node_diag("node1:8080", 1_000, 8_000, 2)],
+        );
+        update_nodes(&mut state, &snap3, None, None);
+        assert_eq!(state.nodes[0].gc_delta, Some(0));
     }
 
     #[test]
@@ -913,7 +904,7 @@ mod tests {
 
     #[test]
     fn cluster_nodes_snapshot_from_empty_cluster_is_empty() {
-        use nifi_rust_client::dynamic::types::ClusterDto;
+        use nifi_rust_client::types::ClusterDto;
         let dto = ClusterDto::default();
         let snap = super::ClusterNodesSnapshot::from_cluster_dto(&dto);
         assert!(snap.rows.is_empty());
@@ -921,7 +912,7 @@ mod tests {
 
     #[test]
     fn cluster_nodes_snapshot_parses_all_fields() {
-        use nifi_rust_client::dynamic::types::{ClusterDto, NodeDto, NodeEventDto};
+        use nifi_rust_client::types::{ClusterDto, NodeDto, NodeEventDto};
         let mut ev = NodeEventDto::default();
         ev.timestamp = Some("04/22/2026 10:14:03 UTC".into());
         ev.category = Some("CONNECTED".into());
@@ -964,7 +955,7 @@ mod tests {
 
     #[test]
     fn cluster_nodes_snapshot_handles_unknown_status() {
-        use nifi_rust_client::dynamic::types::{ClusterDto, NodeDto};
+        use nifi_rust_client::types::{ClusterDto, NodeDto};
         let mut node = NodeDto::default();
         node.address = Some("node1".into());
         node.api_port = Some(8443);
@@ -979,7 +970,7 @@ mod tests {
 
     #[test]
     fn cluster_nodes_snapshot_caps_events_at_eight() {
-        use nifi_rust_client::dynamic::types::{ClusterDto, NodeDto, NodeEventDto};
+        use nifi_rust_client::types::{ClusterDto, NodeDto, NodeEventDto};
         let ev = |ts: &str| {
             let mut e = NodeEventDto::default();
             e.timestamp = Some(ts.to_string());
@@ -1010,7 +1001,7 @@ mod tests {
 
     #[test]
     fn cluster_nodes_snapshot_address_defaults_when_missing() {
-        use nifi_rust_client::dynamic::types::{ClusterDto, NodeDto};
+        use nifi_rust_client::types::{ClusterDto, NodeDto};
         let mut node = NodeDto::default();
         node.status = Some("CONNECTED".into());
 
@@ -1225,7 +1216,7 @@ mod tests {
     #[test]
     fn update_nodes_heartbeat_in_the_future_clamps_to_none() {
         // Defensive: if the server clock is ahead of ours, heartbeat
-        // subtraction would be negative — represent that as None, not
+        // subtraction would be negative. Represent that as None, not
         // a wrap-around Duration.
         use super::{ClusterNodeRow, ClusterNodeStatus, ClusterNodesSnapshot};
         let mut state = NodesState::default();
@@ -1237,7 +1228,7 @@ mod tests {
         );
         let hb = "04/22/2026 14:03:17 UTC";
         let hb_parsed = crate::timestamp::parse_nifi_timestamp(hb).unwrap();
-        // fetched_wall is 10s BEFORE heartbeat — future-from-our-POV.
+        // fetched_wall is 10s BEFORE heartbeat: future-from-our-POV.
         let fetched_wall = hb_parsed - time::Duration::seconds(10);
         let cluster = ClusterNodesSnapshot {
             rows: vec![ClusterNodeRow {

@@ -59,7 +59,7 @@ pub fn render_access_modal(frame: &mut Frame, area: Rect, state: &mut AccessModa
 
     let mut lines: Vec<Line<'_>> = Vec::with_capacity(visible_rows + 1);
 
-    // Header row — must match the per-cell format below so columns align.
+    // Header row: must match the per-cell format below so columns align.
     let mut header_spans: Vec<Span<'_>> =
         vec![Span::styled(format!("{:<28}", "identity"), theme::muted())];
     for axis in Axis::ALL {
@@ -125,7 +125,7 @@ fn highlighted_identity_cell<'a>(
         _ => Vec::new(),
     };
     if row_matches.is_empty() {
-        // No matches on this row — keep the existing single-span format.
+        // No matches on this row, keep the existing single-span format.
         let padded = format!("{:<width$}", identity, width = WIDTH);
         return vec![Span::styled(padded, base_style)];
     }

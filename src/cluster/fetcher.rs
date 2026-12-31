@@ -9,14 +9,14 @@ use std::time::Duration;
 use rand::RngExt;
 use tokio::sync::Notify;
 
-/// Next-interval formula per spec §Scale Protection strategy A:
+/// The next interval:
 /// `clamp(2.0 * last_dur, base, max)`.
 ///
 /// When `base > max` (e.g. `about` polls every 5 min while the shared
 /// `max_interval` is 60 s), adaptive scaling is disabled for that
 /// endpoint and the result pins to `base`. Without this guard,
 /// `Duration::clamp(base, max)` panics on the `assert!(min <= max)`
-/// inside the stdlib — the fetcher task dies every tick and the panic
+/// inside the stdlib. The fetcher task dies every tick and the panic
 /// message leaks to stderr, corrupting the TUI alt-screen.
 pub fn adaptive_interval(base: Duration, last_dur: Duration, max: Duration) -> Duration {
     let effective_max = base.max(max);
@@ -157,12 +157,12 @@ mod tests {
             })
         };
 
-        // Advance 30s with no subscribers — task must park.
+        // Advance 30s with no subscribers: task must park.
         tokio::time::advance(Duration::from_secs(30)).await;
         tokio::task::yield_now().await;
         assert_eq!(fire_count.load(Ordering::Relaxed), 0);
 
-        // Subscribe (0→1) — fetch fires.
+        // Subscribe (0→1): fetch fires.
         counter.fetch_add(1, Ordering::Relaxed);
         force.notify_one();
         tokio::task::yield_now().await;
@@ -184,7 +184,7 @@ mod tests {
             let fire_count = fire_count.clone();
             tokio::spawn(async move {
                 loop {
-                    // Not gated — skip the guard entirely.
+                    // Not gated: skip the guard entirely.
                     fire_count.fetch_add(1, Ordering::Relaxed);
                     sleep_with_jitter(Duration::from_secs(10), 20, &force).await;
                 }

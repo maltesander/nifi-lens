@@ -3,13 +3,13 @@
 //! orders-pipeline/ingest fixture (~822 KiB flowfiles) on every supported
 //! NiFi version.
 //!
-//! Gated on `--ignored` — kicked off by `./integration-tests/run.sh`.
+//! Gated on `--ignored`: kicked off by `./integration-tests/run.sh`.
 
 use std::time::Duration;
 
 use nifi_lens::client::tracer::ContentSide;
 use nifi_lens::client::{NifiClient, NodeKind};
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 use nifi_lens::error::NifiLensError;
 
 #[path = "common/mod.rs"]
@@ -28,7 +28,6 @@ async fn make_client(version: &str, username: &str, password: &str, ca_path: &st
             username: username.to_string(),
             password: password.to_string(),
         },
-        version_strategy: VersionStrategy::Closest,
         insecure_tls: false,
         ca_cert_path: Some(ca_path.into()),
         proxied_entities_chain: None,
@@ -117,23 +116,23 @@ async fn modal_streams_orders_ingest_content_against_all_fixture_versions() {
             Some(id) => id,
             None => {
                 eprintln!(
-                    "  orders-pipeline/ingest/GenerateFlowFile not found on {version} — skipping"
+                    "  orders-pipeline/ingest/GenerateFlowFile not found on {version}, skipping"
                 );
                 continue;
             }
         };
         eprintln!("  GenerateFlowFile id={component_id}");
 
-        // 2. Poll for events with a retry loop — the 10-second schedule means
+        // 2. Poll for events with a retry loop: the 10-second schedule means
         //    events may not be present on a freshly-booted cluster.
         //    Retry every 10 seconds for up to 2 minutes.
         let poll_deadline = std::time::Instant::now() + Duration::from_secs(120);
-        let event_id = loop {
+        let event = loop {
             let snap = match client.latest_events(&component_id, 5).await {
                 Ok(s) => s,
                 Err(NifiLensError::LatestProvenanceEventsFailed { .. }) => {
                     eprintln!(
-                        "  latest_events returned error for {component_id} on {version} — skipping"
+                        "  latest_events returned error for {component_id} on {version}, skipping"
                     );
                     break None;
                 }
@@ -146,29 +145,32 @@ async fn modal_streams_orders_ingest_content_against_all_fixture_versions() {
                     snap.events.len(),
                     first.event_id
                 );
-                break Some(first.event_id);
+                break Some((first.event_id, first.cluster_node_id.clone()));
             }
 
             if std::time::Instant::now() >= poll_deadline {
-                eprintln!("  no events after 2 min on {version} — skipping");
+                eprintln!("  no events after 2 min on {version}, skipping");
                 break None;
             }
             eprintln!("  no events yet; retrying in 10 s …");
             tokio::time::sleep(Duration::from_secs(10)).await;
         };
 
-        let Some(event_id) = event_id else { continue };
+        let Some((event_id, node)) = event else {
+            continue;
+        };
+        let node = node.as_deref();
 
-        // 3. Fetch the first chunk via provenance_content_range — exercises the
+        // 3. Fetch the first chunk via provenance_content_range: exercises the
         //    modal's streaming fetch path with offset=0.
         let chunk1 = match client
-            .provenance_content_range(event_id, ContentSide::Output, 0, CHUNK_SIZE)
+            .provenance_content_range(event_id, node, ContentSide::Output, 0, CHUNK_SIZE)
             .await
         {
             Ok(snap) => snap,
             Err(NifiLensError::ProvenanceContentFetchFailed { .. }) => {
                 eprintln!(
-                    "  content GC'd for event_id={event_id} on {version} — skipping range assertions"
+                    "  content GC'd for event_id={event_id} on {version}, skipping range assertions"
                 );
                 continue;
             }
@@ -192,6 +194,7 @@ async fn modal_streams_orders_ingest_content_against_all_fixture_versions() {
             let chunk2 = match client
                 .provenance_content_range(
                     event_id,
+                    node,
                     ContentSide::Output,
                     chunk1.bytes.len(),
                     CHUNK_SIZE,
@@ -200,7 +203,7 @@ async fn modal_streams_orders_ingest_content_against_all_fixture_versions() {
             {
                 Ok(snap) => snap,
                 Err(NifiLensError::ProvenanceContentFetchFailed { .. }) => {
-                    eprintln!("  content GC'd between chunk1 and chunk2 on {version} — skipping");
+                    eprintln!("  content GC'd between chunk1 and chunk2 on {version}, skipping");
                     continue;
                 }
                 Err(other) => panic!("second range fetch on {version} failed: {other:?}"),

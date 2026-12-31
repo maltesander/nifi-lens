@@ -2,7 +2,7 @@
 
 use nifi_lens::client::NifiClient;
 use nifi_lens::client::tracer::{ContentRender, ContentSide};
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 use nifi_lens::error::NifiLensError;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -31,7 +31,6 @@ fn ctx(url: String) -> ResolvedContext {
             username: "admin".into(),
             password: "anything".into(),
         },
-        version_strategy: VersionStrategy::Closest,
         insecure_tls: true,
         ca_cert_path: None,
         proxied_entities_chain: None,
@@ -137,7 +136,7 @@ async fn submit_lineage_returns_query_id() {
 
     let client = NifiClient::connect(&ctx(server.uri())).await.unwrap();
     let (query_id, cluster_node_id) = client
-        .submit_lineage("7a2e8b9c-1234-4abc-9def-0123456789ab")
+        .submit_lineage("7a2e8b9c-1234-4abc-9def-0123456789ab", None)
         .await
         .unwrap();
 
@@ -232,7 +231,7 @@ async fn get_provenance_event_populates_detail_and_triples() {
         .mount(&server)
         .await;
     let client = NifiClient::connect(&ctx(server.uri())).await.unwrap();
-    let detail = client.get_provenance_event(42).await.unwrap();
+    let detail = client.get_provenance_event(42, None).await.unwrap();
     assert_eq!(detail.summary.event_id, 42);
     assert_eq!(detail.summary.event_type, "DROP");
     assert!(detail.input_available);
@@ -265,7 +264,7 @@ async fn provenance_content_input_text_json_is_pretty_printed() {
 
     let client = NifiClient::connect(&ctx(server.uri())).await.unwrap();
     let snap = client
-        .provenance_content(42, ContentSide::Input, None)
+        .provenance_content(42, None, ContentSide::Input, None)
         .await
         .unwrap();
 
@@ -300,7 +299,7 @@ async fn provenance_content_input_non_utf8_is_hex_dump() {
 
     let client = NifiClient::connect(&ctx(server.uri())).await.unwrap();
     let snap = client
-        .provenance_content(42, ContentSide::Input, None)
+        .provenance_content(42, None, ContentSide::Input, None)
         .await
         .unwrap();
 
@@ -328,7 +327,7 @@ async fn provenance_content_output_not_found_errors() {
 
     let client = NifiClient::connect(&ctx(server.uri())).await.unwrap();
     let err = client
-        .provenance_content(42, ContentSide::Output, None)
+        .provenance_content(42, None, ContentSide::Output, None)
         .await
         .unwrap_err();
 
@@ -340,4 +339,60 @@ async fn provenance_content_output_not_found_errors() {
         ),
         "expected ProvenanceContentFetchFailed with event_id=42 and side=output, got: {err}"
     );
+}
+
+async fn lineage_deletes(server: &MockServer) -> usize {
+    let requests = server.received_requests().await.unwrap();
+    requests
+        .iter()
+        .filter(|r| r.method.as_str() == "DELETE")
+        .count()
+}
+
+/// Runs the lineage worker against a query that answers with `poll_body`,
+/// and returns the number of DELETE requests afterwards.
+async fn run_lineage_worker(poll_body: &str, abort: bool) -> usize {
+    let server = MockServer::start().await;
+    stub_login_and_about(&server).await;
+    let query = "/nifi-api/provenance/lineage/lineage-query-0001";
+    let ok = |body: &str| ResponseTemplate::new(200).set_body_json(load_fixture(body));
+    Mock::given(method("POST"))
+        .and(path("/nifi-api/provenance/lineage"))
+        .respond_with(ok("lineage_running.json"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(query))
+        .respond_with(ok(poll_body))
+        .expect(1..)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(query))
+        .respond_with(ok("lineage_running.json"))
+        .mount(&server)
+        .await;
+
+    let client = NifiClient::connect(&ctx(server.uri())).await.unwrap();
+    let client = std::sync::Arc::new(tokio::sync::RwLock::new(client));
+    let (tx, _rx) = tokio::sync::mpsc::channel(64);
+    let worker = nifi_lens::view::tracer::worker::spawn_lineage(client, tx, "ff-1".into());
+    if abort {
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        assert_eq!(lineage_deletes(&server).await, 0);
+        worker.abort();
+    }
+    let _ = worker.await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    lineage_deletes(&server).await
+}
+
+#[tokio::test]
+async fn a_finished_lineage_query_is_deleted_once() {
+    assert_eq!(run_lineage_worker("lineage_finished.json", false).await, 1);
+}
+
+#[tokio::test]
+async fn a_cancelled_lineage_query_is_deleted_once() {
+    assert_eq!(run_lineage_worker("lineage_running.json", true).await, 1);
 }

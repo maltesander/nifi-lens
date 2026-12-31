@@ -1,10 +1,9 @@
-//! WorkerRegistry: owns the one currently-running view worker task and
-//! swaps it on tab change.
+//! WorkerRegistry: owns the workers that live as long as their tab is
+//! visible, and the cluster-endpoint subscriptions of the visible tab.
 //!
-//! Browser and Tracer use view-local workers spawned here. Overview and
-//! Bulletins are store-only consumers — they subscribe to cluster-owned
-//! endpoints (Bulletins to `BulletinRing`; Overview to nine endpoints)
-//! and project them via `redraw_*` reducers, with no per-view task.
+//! Browser has a detail worker and Events a watch worker. The other tabs
+//! have none: Overview and Bulletins read the cluster store, and Tracer
+//! starts a task per request.
 
 use std::sync::Arc;
 
@@ -15,6 +14,7 @@ use crate::app::state::ViewId;
 use crate::client::NifiClient;
 use crate::error::NifiLensError;
 use crate::event::{AppEvent, ViewPayload};
+use crate::view::events::state::{EventsState, TailCursor, WatchSession, WatchStatus};
 
 /// Ship a poll result to the UI task: success becomes `AppEvent::Data`,
 /// error is logged at `warn!` and forwarded as `AppEvent::IntentOutcome`.
@@ -55,12 +55,6 @@ impl AbortOnDrop {
     pub fn new(handle: JoinHandle<()>) -> Self {
         Self(handle)
     }
-
-    /// Borrow the inner handle for read-only inspection (e.g.
-    /// `.is_finished()`).
-    pub fn handle(&self) -> &JoinHandle<()> {
-        &self.0
-    }
 }
 
 impl Drop for AbortOnDrop {
@@ -72,21 +66,21 @@ impl Drop for AbortOnDrop {
 /// Tracks which view is currently "active" (i.e. the owner of the
 /// subscription set and any spawned worker handle).
 ///
-/// The registry must decouple "active view" from "handle ownership":
-/// most views have no worker handle (Overview / Bulletins / Events /
-/// Tracer), yet every view participates in subscribe/unsubscribe
-/// bookkeeping. Tying the transition logic to handle presence would
-/// leak subscriptions across handle-less tab swaps.
+/// "Active view" is tracked apart from the handles because most views have
+/// no worker, yet every view takes part in the subscribe and unsubscribe
+/// bookkeeping.
 #[derive(Default)]
 pub struct WorkerRegistry {
     /// The view that currently "owns" the subscribe state.
     active: Option<ViewId>,
-    /// The spawned worker handle, if any. Today only Browser spawns one.
+    /// Browser's detail worker, while Browser is active.
     handle: Option<JoinHandle<()>>,
     /// Tab-scoped Events watch worker handle. Aborted when the user
     /// leaves the Events tab and respawned on re-entry as long as a
     /// `WatchSession` is still active on `EventsState`.
     pub events_watch_handle: Option<JoinHandle<()>>,
+    /// True while a watch is paused only because the Events tab is hidden.
+    watch_suspended: bool,
 }
 
 impl WorkerRegistry {
@@ -110,7 +104,7 @@ impl WorkerRegistry {
         client: &Arc<RwLock<NifiClient>>,
         tx: &mpsc::Sender<AppEvent>,
         browser: &mut crate::view::browser::state::BrowserState,
-        events: &mut crate::view::events::state::EventsState,
+        events: &mut EventsState,
         cluster: &mut crate::cluster::ClusterStore,
         config: &crate::config::Config,
     ) {
@@ -120,7 +114,7 @@ impl WorkerRegistry {
 
         // Outgoing view: release subscriptions and drop per-view state
         // BEFORE touching the incoming side. This runs unconditionally
-        // on every transition — regardless of whether the outgoing view
+        // on every transition, regardless of whether the outgoing view
         // owned a worker handle.
         if let Some(existing_view) = self.active.take() {
             tracing::debug!(
@@ -131,13 +125,12 @@ impl WorkerRegistry {
             if let Some(handle) = self.handle.take() {
                 handle.abort();
             }
-            // Tab-scoped Events watch worker: abort on Events exit
-            // and pause the surviving session so re-entry can resume.
+            // The watch worker runs only while the Events tab is visible.
             if existing_view == ViewId::Events {
                 if let Some(h) = self.events_watch_handle.take() {
                     h.abort();
                 }
-                crate::view::events::pause_watch(events);
+                self.suspend_watch(events);
             }
             Self::transition_out(existing_view, cluster, browser);
         }
@@ -168,31 +161,8 @@ impl WorkerRegistry {
             }
             ViewId::Events => {
                 tracing::debug!(?view, "worker registry: no main worker for events");
-                // Re-spawn the watch worker only when a session
-                // survives from a previous entry — `pause_watch` left
-                // the predicate/buffer/cursor intact on `EventsState`.
-                let resume = events.watch().map(|session| {
-                    (
-                        session.narrow.clone(),
-                        session.predicate.clone(),
-                        session.cursor,
-                    )
-                });
-                if let Some((narrow, predicate, cursor)) = resume {
-                    let cadence = config.polling.cluster.events_tail;
-                    let detail_concurrency = config.polling.cluster.batch_concurrency.max(1);
-                    crate::view::events::resume_watch(events);
-                    let handle = crate::view::events::worker::spawn_watch(
-                        client.clone(),
-                        tx.clone(),
-                        narrow,
-                        predicate,
-                        cursor,
-                        cadence,
-                        detail_concurrency,
-                    );
-                    self.events_watch_handle = Some(handle);
-                }
+                self.wake_watch(events);
+                self.start_watch(client, tx, events, config);
                 None
             }
             ViewId::Tracer => {
@@ -205,7 +175,7 @@ impl WorkerRegistry {
 
     /// Unsubscribe the outgoing view from every endpoint it holds and
     /// drop any per-view channels on `AppState`. Pure state-machine
-    /// logic; no I/O, no client access — exercised directly by the
+    /// logic; no I/O, no client access, exercised directly by the
     /// transition tests.
     fn transition_out(
         existing_view: ViewId,
@@ -239,7 +209,7 @@ impl WorkerRegistry {
                 // re-entry before the next periodic tick repopulates.
                 browser.close_sparkline();
                 // The five cluster endpoints that feed the Browser
-                // arena are all released here — while Browser is
+                // arena are all released here. While Browser is
                 // inactive the store gates the connections fan-out so
                 // inactive tabs don't drive per-PG requests.
                 cluster.unsubscribe(ClusterEndpoint::RootPgStatus, ViewId::Browser);
@@ -253,7 +223,7 @@ impl WorkerRegistry {
     }
 
     /// Subscribe the incoming view to every endpoint it reads. Pure
-    /// state-machine logic; no I/O, no client access — exercised
+    /// state-machine logic; no I/O, no client access, exercised
     /// directly by the transition tests.
     fn transition_in_subscribe(view: ViewId, cluster: &mut crate::cluster::ClusterStore) {
         use crate::cluster::ClusterEndpoint;
@@ -285,7 +255,7 @@ impl WorkerRegistry {
             }
             ViewId::Browser => {
                 // Browser's arena is rebuilt from the cluster snapshot.
-                // Subscribe to every endpoint it reads — RootPgStatus
+                // Subscribe to every endpoint it reads, RootPgStatus
                 // provides the PG/processor/connection/port skeleton,
                 // ControllerServices attaches CS rows, ConnectionsByPg
                 // backfills endpoint ids, VersionControl populates
@@ -308,23 +278,18 @@ impl WorkerRegistry {
         self.active
     }
 
-    /// Abort the events watch worker (if any) and respawn it with the
-    /// current narrow / predicate / cursor on `EventsState`. Called from
-    /// the main loop when `state.pending_events_watch_restart` is set
-    /// — typically after `commit_predicate` succeeded — so the new
-    /// predicate actually takes effect (the worker holds a clone of
-    /// the value at spawn time).
+    /// Stop the watch worker and start a new one from the session on
+    /// `events`. The worker holds copies of the query, predicate and cursor,
+    /// so this is how an edited predicate, a pause and a resume take effect.
+    /// A paused session gets no new worker.
     ///
-    /// No-op when there is no surviving `WatchSession` on `events`,
-    /// or when the user is not currently on the Events tab (in which
-    /// case `ensure()`'s normal pause-on-exit path will already have
-    /// torn down the handle and the next tab re-entry will pick up
-    /// the updated session anyway).
+    /// No-op while the Events tab is hidden: `ensure` starts the worker on
+    /// the next entry.
     pub fn restart_events_watch(
         &mut self,
         client: &Arc<RwLock<NifiClient>>,
         tx: &mpsc::Sender<AppEvent>,
-        events: &mut crate::view::events::state::EventsState,
+        events: &mut EventsState,
         config: &crate::config::Config,
     ) {
         if self.active != Some(ViewId::Events) {
@@ -333,37 +298,60 @@ impl WorkerRegistry {
         if let Some(handle) = self.events_watch_handle.take() {
             handle.abort();
         }
-        let resume = events.watch().map(|session| {
-            (
-                session.narrow.clone(),
-                session.predicate.clone(),
-                session.cursor,
-            )
-        });
-        if let Some((narrow, predicate, cursor)) = resume {
-            tracing::debug!(
-                "worker registry: respawning events watch worker after predicate/narrow change"
-            );
-            let cadence = config.polling.cluster.events_tail;
-            let detail_concurrency = config.polling.cluster.batch_concurrency.max(1);
-            let handle = crate::view::events::worker::spawn_watch(
-                client.clone(),
-                tx.clone(),
-                narrow,
-                predicate,
-                cursor,
-                cadence,
-                detail_concurrency,
-            );
-            self.events_watch_handle = Some(handle);
+        self.start_watch(client, tx, events, config);
+    }
+
+    /// Start the watch worker if the session on `events` calls for one.
+    fn start_watch(
+        &mut self,
+        client: &Arc<RwLock<NifiClient>>,
+        tx: &mpsc::Sender<AppEvent>,
+        events: &mut EventsState,
+        config: &crate::config::Config,
+    ) {
+        let Some(args) = prepare_watch(events) else {
+            return;
+        };
+        tracing::debug!("worker registry: starting events watch worker");
+        self.events_watch_handle = Some(crate::view::events::worker::spawn_watch(
+            client.clone(),
+            tx.clone(),
+            args.narrow,
+            args.predicate,
+            args.cursor,
+            crate::view::events::worker::WatchOptions {
+                cadence: config.polling.cluster.events_tail,
+                detail_concurrency: config.polling.cluster.batch_concurrency,
+                retry_max: config.events.watch_retry_max,
+            },
+        ));
+    }
+
+    /// Pause a running watch because its tab is being hidden, and remember
+    /// that it was not the user who paused it.
+    fn suspend_watch(&mut self, events: &mut EventsState) {
+        self.watch_suspended = events
+            .watch()
+            .is_some_and(|w| !matches!(w.status, WatchStatus::Paused));
+        if self.watch_suspended {
+            crate::view::events::pause_watch(events);
+        }
+    }
+
+    /// Undo `suspend_watch` when the tab becomes visible again. A watch the
+    /// user paused stays paused.
+    fn wake_watch(&mut self, events: &mut EventsState) {
+        if std::mem::take(&mut self.watch_suspended) {
+            crate::view::events::resume_watch(events);
         }
     }
 
     /// Abort the current worker so the next `ensure()` call spawns a
-    /// fresh one. Used after context switch — the view tab hasn't changed
+    /// fresh one. Used after context switch. The view tab hasn't changed
     /// but the backing client has. Subscribers are managed by the caller
     /// via `state.cluster` (see `pending_worker_restart` handling).
     pub fn invalidate(&mut self) {
+        self.watch_suspended = false;
         if let Some(handle) = self.handle.take() {
             tracing::debug!(
                 active = ?self.active,
@@ -373,7 +361,7 @@ impl WorkerRegistry {
         }
         // The watch worker is bound to the prior client; tear it down
         // alongside the main view worker. The `WatchSession` itself
-        // survives on `EventsState` — caller decides whether to keep
+        // survives on `EventsState`, caller decides whether to keep
         // it across the context switch.
         if let Some(handle) = self.events_watch_handle.take() {
             handle.abort();
@@ -394,6 +382,33 @@ impl WorkerRegistry {
         }
         self.active = None;
     }
+}
+
+/// What the watch worker is started with, taken from the session.
+struct WatchArgs {
+    narrow: crate::client::ProvenanceQuery,
+    predicate: crate::client::Predicate,
+    cursor: Option<TailCursor>,
+}
+
+/// Decide whether the current watch session gets a worker, and with what.
+/// Returns `None` when there is no session, when it is paused, or when its
+/// query is not narrow enough to poll (the status then says so).
+fn prepare_watch(events: &mut EventsState) -> Option<WatchArgs> {
+    let session = events.watch_mut()?;
+    if matches!(session.status, WatchStatus::Paused) {
+        return None;
+    }
+    if !WatchSession::can_start(&session.narrow) {
+        session.status = WatchStatus::NarrowRequired;
+        return None;
+    }
+    session.status = WatchStatus::Waiting;
+    Some(WatchArgs {
+        narrow: session.narrow.clone(),
+        predicate: session.predicate.clone(),
+        cursor: session.cursor,
+    })
 }
 
 #[cfg(test)]
@@ -701,5 +716,75 @@ mod tests {
             0,
             "Browser → Overview must release the ParameterContextBindings subscription"
         );
+    }
+
+    // ---- Events watch worker ----
+
+    fn watching() -> crate::view::events::state::EventsState {
+        use crate::view::events::state::{EventsState, WatchSession};
+        let mut events = EventsState::new();
+        events.enter_watch_mode(WatchSession::new_for_component(
+            "comp".into(),
+            &crate::test_support::tiny_config(),
+        ));
+        events
+    }
+
+    #[test]
+    fn a_paused_watch_gets_no_worker() {
+        let mut events = watching();
+        crate::view::events::pause_watch(&mut events);
+        assert!(prepare_watch(&mut events).is_none());
+        assert!(matches!(
+            events.watch().unwrap().status,
+            WatchStatus::Paused
+        ));
+    }
+
+    #[test]
+    fn an_unbounded_watch_gets_no_worker() {
+        let mut events = watching();
+        events.watch_mut().unwrap().narrow = Default::default();
+        assert!(prepare_watch(&mut events).is_none());
+        assert!(matches!(
+            events.watch().unwrap().status,
+            WatchStatus::NarrowRequired
+        ));
+    }
+
+    #[test]
+    fn a_watch_resumes_from_its_cursor() {
+        use crate::view::events::state::TailCursor;
+        let mut events = watching();
+        events.watch_mut().unwrap().cursor = Some(TailCursor {
+            last_event_time: std::time::SystemTime::UNIX_EPOCH,
+        });
+        let args = prepare_watch(&mut events).expect("worker must start");
+        assert_eq!(
+            args.cursor.map(|c| c.last_event_time),
+            Some(std::time::SystemTime::UNIX_EPOCH)
+        );
+    }
+
+    #[test]
+    fn leaving_the_tab_keeps_a_user_pause() {
+        let mut reg = WorkerRegistry::new();
+
+        // Paused by the user: still paused after a round trip.
+        let mut events = watching();
+        crate::view::events::pause_watch(&mut events);
+        reg.suspend_watch(&mut events);
+        reg.wake_watch(&mut events);
+        assert!(prepare_watch(&mut events).is_none());
+
+        // Running: paused only while the tab is hidden.
+        let mut events = watching();
+        reg.suspend_watch(&mut events);
+        assert!(matches!(
+            events.watch().unwrap().status,
+            WatchStatus::Paused
+        ));
+        reg.wake_watch(&mut events);
+        assert!(prepare_watch(&mut events).is_some());
     }
 }

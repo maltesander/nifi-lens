@@ -1,9 +1,7 @@
 //! Pure state for the Browser tab.
 //!
 //! Everything here is synchronous and no-I/O. The tokio worker in
-//! `super::worker` is the only place that touches the network. Navigation
-//! helpers, `apply_node_detail`, and the detail-dispatch side-channel
-//! land in Tasks 9/10.
+//! `super::worker` is the only place that touches the network.
 
 use std::collections::{HashMap, HashSet};
 use std::time::SystemTime;
@@ -47,7 +45,7 @@ pub enum PgHealth {
 
 /// Summary of a direct-child Process Group for the PG detail
 /// pane's "Child groups" section. Pulls pre-computed counts from
-/// the arena's `NodeStatusSummary::ProcessGroup` variant — no
+/// the arena's `NodeStatusSummary::ProcessGroup` variant, no
 /// extra API calls required.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildPgSummary {
@@ -61,7 +59,7 @@ pub struct ChildPgSummary {
 
 /// Named detail sub-sections that can hold keyboard focus.
 ///
-/// This is a closed set — adding a new variant requires updating
+/// This is a closed set, adding a new variant requires updating
 /// `DetailSections::for_node`, `DetailSections::for_node_detail`, and
 /// the render leaves that draw it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,7 +76,7 @@ pub enum DetailSection {
     /// opens the parameter-context modal (same as the `p` verb). Only
     /// present in the section list when the PG has a bound context.
     ParameterContext,
-    /// RPG input-ports table. Read-only — Up/Down highlights a row but
+    /// RPG input-ports table. Read-only, Up/Down highlights a row but
     /// Descend is a no-op (remote ports aren't arena nodes).
     InputPorts,
     /// RPG output-ports table. Same shape as `InputPorts`.
@@ -93,7 +91,7 @@ pub enum DetailSection {
 pub struct DetailSections(pub &'static [DetailSection]);
 
 impl DetailSections {
-    /// Base section list — does not include `ValidationErrors`.
+    /// Base section list: does not include `ValidationErrors`.
     /// Use `for_node_detail` when the presence of validation errors is known.
     pub fn for_node(kind: crate::client::NodeKind) -> Self {
         use crate::client::NodeKind as NK;
@@ -179,11 +177,11 @@ impl DetailSections {
     }
 }
 
-/// Max number of focusable sections any node kind has — drives the
+/// Max number of focusable sections any node kind has, drives the
 /// size of the per-section row-cursor array inside `DetailFocus`.
 pub const MAX_DETAIL_SECTIONS: usize = 5;
 
-/// Browser tab focus — the cursor is either in the tree (default)
+/// Browser tab focus: the cursor is either in the tree (default)
 /// or inside one of the detail pane's focusable sub-sections.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum DetailFocus {
@@ -256,8 +254,7 @@ pub struct BrowserState {
     /// Whether the queue-listing panel currently holds keyboard focus.
     /// `false` on construction and reset to `false` on every
     /// selection-change. Flipped to `true` by `BrowserQueueVerb::FocusListing`
-    /// (Tab) and back to `false` by `BrowserQueueVerb::Common(CommonVerb::Close)` (Esc) — wired
-    /// in T15.
+    /// (Tab) and back to `false` by `BrowserQueueVerb::Common(CommonVerb::Close)` (Esc).
     pub listing_focused: bool,
     /// Open sparkline state for the current Browser selection.
     /// `None` when the selection is on an unsupported kind (CS / Port /
@@ -328,7 +325,6 @@ pub enum EdgeDirection {
 /// A connection edge touching a specific processor, enriched with display data.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionEdge {
-    pub connection_id: String,
     pub connection_name: String,
     pub direction: EdgeDirection,
     pub opposite_id: String,
@@ -346,7 +342,7 @@ impl BrowserState {
     ///
     /// Returns `Some` only when the trimmed string is a canonical UUID
     /// (see `is_uuid_shape`) and matches a `TreeNode.id` present in
-    /// `self.nodes`. Linear scan — O(n) on the arena. Called once per
+    /// `self.nodes`. Linear scan, O(n) on the arena. Called once per
     /// renderable row in `→`-annotated sections; cheap compared with
     /// rendering cost.
     pub fn resolve_id(&self, raw: &str) -> Option<ResolvedRef> {
@@ -446,7 +442,7 @@ impl BrowserState {
     }
 
     /// Close the version-control modal. Idempotent. Aborts any
-    /// in-flight worker — the worker's payload-emit will be cancelled
+    /// in-flight worker. The worker's payload-emit will be cancelled
     /// before it lands on the channel, so a stale `…Loaded` event
     /// can't reopen state on a freshly-closed modal.
     pub fn close_version_control_modal(&mut self) {
@@ -629,11 +625,8 @@ impl BrowserState {
             return;
         };
         modal.search = Some(crate::widget::search::SearchState {
-            query: String::new(),
             input_active: true,
-            committed: false,
-            matches: Vec::new(),
-            current: None,
+            ..Default::default()
         });
     }
 
@@ -650,12 +643,8 @@ impl BrowserState {
             return;
         }
         search.query.push(ch);
-        search.matches = crate::widget::search::compute_matches(&body, &search.query);
-        search.current = if search.matches.is_empty() {
-            None
-        } else {
-            Some(0)
-        };
+        let matches = crate::widget::search::compute_matches(&body, &search.query);
+        search.set_matches(matches);
     }
 
     /// Remove the last character from the live search query and recompute matches.
@@ -671,12 +660,8 @@ impl BrowserState {
             return;
         }
         search.query.pop();
-        search.matches = crate::widget::search::compute_matches(&body, &search.query);
-        search.current = if search.matches.is_empty() {
-            None
-        } else {
-            Some(0)
-        };
+        let matches = crate::widget::search::compute_matches(&body, &search.query);
+        search.set_matches(matches);
     }
 
     /// Commit the current query. Empty query → close search. Otherwise
@@ -762,11 +747,8 @@ impl BrowserState {
             return;
         };
         modal.search = Some(crate::widget::search::SearchState {
-            query: String::new(),
             input_active: true,
-            committed: false,
-            matches: Vec::new(),
-            current: None,
+            ..Default::default()
         });
     }
 
@@ -783,12 +765,8 @@ impl BrowserState {
             return;
         }
         search.query.push(ch);
-        search.matches = crate::widget::search::compute_matches(&body, &search.query);
-        search.current = if search.matches.is_empty() {
-            None
-        } else {
-            Some(0)
-        };
+        let matches = crate::widget::search::compute_matches(&body, &search.query);
+        search.set_matches(matches);
     }
 
     /// Remove the last character from the live search query and recompute matches.
@@ -804,12 +782,8 @@ impl BrowserState {
             return;
         }
         search.query.pop();
-        search.matches = crate::widget::search::compute_matches(&body, &search.query);
-        search.current = if search.matches.is_empty() {
-            None
-        } else {
-            Some(0)
-        };
+        let matches = crate::widget::search::compute_matches(&body, &search.query);
+        search.set_matches(matches);
     }
 
     /// Commit the current query. Empty query → close search. Otherwise
@@ -886,7 +860,7 @@ impl BrowserState {
     /// Install a fresh `SparklineState` for the given component. Aborts
     /// any previous worker handle so the dispatcher can spawn a new one
     /// without racing with the old loop. Idempotent on `(kind, id)`
-    /// match — callers should normally check `current_selection_for_sparkline`
+    /// match. Callers should normally check `current_selection_for_sparkline`
     /// before calling so the active worker is not torn down for a no-op.
     pub fn open_sparkline_for_selection(
         &mut self,
@@ -940,8 +914,8 @@ impl BrowserState {
         }
     }
 
-    // Search reducer methods — mirror BulletinsState::modal_search_*
-    // (src/view/bulletins/state/mod.rs:790-905). Each operates against
+    // Search reducer methods, like BulletinsState::modal_search_*. Each
+    // operates against
     // version_modal.search and the body returned by
     // VersionControlModalState::searchable_body.
 
@@ -951,11 +925,8 @@ impl BrowserState {
             return;
         };
         modal.search = Some(crate::widget::search::SearchState {
-            query: String::new(),
             input_active: true,
-            committed: false,
-            matches: Vec::new(),
-            current: None,
+            ..Default::default()
         });
     }
 
@@ -973,12 +944,8 @@ impl BrowserState {
             return;
         }
         search.query.push(ch);
-        search.matches = crate::widget::search::compute_matches(&body, &search.query);
-        search.current = if search.matches.is_empty() {
-            None
-        } else {
-            Some(0)
-        };
+        let matches = crate::widget::search::compute_matches(&body, &search.query);
+        search.set_matches(matches);
     }
 
     /// Remove the last character from the live search query and recompute matches.
@@ -995,12 +962,8 @@ impl BrowserState {
             return;
         }
         search.query.pop();
-        search.matches = crate::widget::search::compute_matches(&body, &search.query);
-        search.current = if search.matches.is_empty() {
-            None
-        } else {
-            Some(0)
-        };
+        let matches = crate::widget::search::compute_matches(&body, &search.query);
+        search.set_matches(matches);
     }
 
     /// Commit the current query. If the query is empty, closes search
@@ -1037,11 +1000,7 @@ impl BrowserState {
         let Some(search) = modal.search.as_mut() else {
             return;
         };
-        if !search.committed || search.matches.is_empty() {
-            return;
-        }
-        let cur = search.current.unwrap_or(0);
-        search.current = Some((cur + 1) % search.matches.len());
+        search.select_next();
     }
 
     /// Move to the previous match, wrapping around. No-op unless search
@@ -1053,15 +1012,7 @@ impl BrowserState {
         let Some(search) = modal.search.as_mut() else {
             return;
         };
-        if !search.committed || search.matches.is_empty() {
-            return;
-        }
-        let cur = search.current.unwrap_or(0);
-        search.current = Some(if cur == 0 {
-            search.matches.len() - 1
-        } else {
-            cur - 1
-        });
+        search.select_prev();
     }
 
     // Search reducer methods for the parameter-context modal. Mirror the
@@ -1075,11 +1026,8 @@ impl BrowserState {
             return;
         };
         modal.search = Some(crate::widget::search::SearchState {
-            query: String::new(),
             input_active: true,
-            committed: false,
-            matches: Vec::new(),
-            current: None,
+            ..Default::default()
         });
     }
 
@@ -1097,12 +1045,8 @@ impl BrowserState {
             return;
         }
         search.query.push(ch);
-        search.matches = crate::widget::search::compute_matches(&body, &search.query);
-        search.current = if search.matches.is_empty() {
-            None
-        } else {
-            Some(0)
-        };
+        let matches = crate::widget::search::compute_matches(&body, &search.query);
+        search.set_matches(matches);
     }
 
     /// Remove the last character from the live search query and recompute matches.
@@ -1119,12 +1063,8 @@ impl BrowserState {
             return;
         }
         search.query.pop();
-        search.matches = crate::widget::search::compute_matches(&body, &search.query);
-        search.current = if search.matches.is_empty() {
-            None
-        } else {
-            Some(0)
-        };
+        let matches = crate::widget::search::compute_matches(&body, &search.query);
+        search.set_matches(matches);
     }
 
     /// Commit the current query. If the query is empty, closes search.
@@ -1160,11 +1100,7 @@ impl BrowserState {
         let Some(search) = modal.search.as_mut() else {
             return;
         };
-        if !search.committed || search.matches.is_empty() {
-            return;
-        }
-        let cur = search.current.unwrap_or(0);
-        search.current = Some((cur + 1) % search.matches.len());
+        search.select_next();
     }
 
     /// Move to the previous match in the parameter-context modal. No-op
@@ -1176,15 +1112,7 @@ impl BrowserState {
         let Some(search) = modal.search.as_mut() else {
             return;
         };
-        if !search.committed || search.matches.is_empty() {
-            return;
-        }
-        let cur = search.current.unwrap_or(0);
-        search.current = Some(if cur == 0 {
-            search.matches.len() - 1
-        } else {
-            cur - 1
-        });
+        search.select_prev();
     }
 
     // Search reducer methods for the queue-listing peek modal. Mirror
@@ -1210,12 +1138,8 @@ impl BrowserState {
             return;
         }
         search.query.push(ch);
-        search.matches = crate::widget::search::compute_matches(&body, &search.query);
-        search.current = if search.matches.is_empty() {
-            None
-        } else {
-            Some(0)
-        };
+        let matches = crate::widget::search::compute_matches(&body, &search.query);
+        search.set_matches(matches);
     }
 
     /// Remove the last character from the peek modal's live search query
@@ -1235,12 +1159,8 @@ impl BrowserState {
             return;
         }
         search.query.pop();
-        search.matches = crate::widget::search::compute_matches(&body, &search.query);
-        search.current = if search.matches.is_empty() {
-            None
-        } else {
-            Some(0)
-        };
+        let matches = crate::widget::search::compute_matches(&body, &search.query);
+        search.set_matches(matches);
     }
 
     /// Commit the peek modal's current search query. Empty query closes
@@ -1292,12 +1212,8 @@ impl BrowserState {
             return;
         }
         search.query.push(ch);
-        search.matches = crate::widget::search::compute_matches(&body, &search.query);
-        search.current = if search.matches.is_empty() {
-            None
-        } else {
-            Some(0)
-        };
+        let matches = crate::widget::search::compute_matches(&body, &search.query);
+        search.set_matches(matches);
     }
 
     /// Remove the last character from the action-history modal's live search query.
@@ -1313,12 +1229,8 @@ impl BrowserState {
             return;
         }
         search.query.pop();
-        search.matches = crate::widget::search::compute_matches(&body, &search.query);
-        search.current = if search.matches.is_empty() {
-            None
-        } else {
-            Some(0)
-        };
+        let matches = crate::widget::search::compute_matches(&body, &search.query);
+        search.set_matches(matches);
     }
 
     /// Commit the current query. Empty query closes search; otherwise flips
@@ -1336,6 +1248,7 @@ impl BrowserState {
         }
         search.input_active = false;
         search.committed = true;
+        modal.follow_match();
     }
 
     /// Cancel search and clear all search state from the action-history modal.
@@ -1420,7 +1333,7 @@ impl BrowserState {
         if is_expanded_pg {
             self.expanded.remove(&arena_idx);
             rebuild_visible(self);
-            // Keep selection on the PG row — find its new visible index.
+            // Keep selection on the PG row, find its new visible index.
             if let Some(pos) = self.visible.iter().position(|&i| i == arena_idx) {
                 self.selected = pos;
             }
@@ -1495,11 +1408,11 @@ impl BrowserState {
     /// the Browser `w` watch cross-link supports. Watch is meaningful
     /// for components that produce provenance events:
     ///
-    /// - `Processor` — the processor's UUID.
-    /// - `ProcessGroup` — the PG's UUID (NiFi narrows by component_id;
+    /// - `Processor`: the processor's UUID.
+    /// - `ProcessGroup`: the PG's UUID (NiFi narrows by component_id;
     ///   the worker tail is per-component, but the user can still
     ///   target a PG to scope to its descendants via the predicate).
-    /// - `RemoteProcessGroup` — the RPG's UUID.
+    /// - `RemoteProcessGroup`: the RPG's UUID.
     ///
     /// Other kinds (folder, connection, port, controller service)
     /// return `None`, suppressing both the chord and the dispatch.
@@ -1520,8 +1433,8 @@ impl BrowserState {
 
     /// Compute the `(kind, id)` pair for the currently-selected row IF
     /// it's a processor / PG / connection (the only kinds with a
-    /// `/status/history` endpoint). Returns `None` for other kinds —
-    /// folders, controller services, ports — and when there is no
+    /// `/status/history` endpoint). Returns `None` for other kinds,
+    /// folders, controller services, ports, and when there is no
     /// selection. The orchestrator uses this to decide whether to
     /// install / replace / tear down `BrowserState.sparkline`.
     pub fn current_selection_for_sparkline(
@@ -1593,7 +1506,7 @@ impl BrowserState {
     /// must render their own fallback in that case.
     pub fn pg_path(&self, group_id: &str) -> Option<String> {
         // Find the PG node whose `id` matches `group_id`. A non-PG node
-        // with a matching id is a programming error — PGs have unique
+        // with a matching id is a programming error, PGs have unique
         // ids in NiFi.
         let start = self
             .nodes
@@ -1626,7 +1539,7 @@ impl BrowserState {
     /// `run_status == "INVALID"`, else `Yellow` if any has
     /// `"STOPPED"`, else `Green`.
     ///
-    /// Safe on any arena index — non-PG indices return `Green`
+    /// Safe on any arena index, non-PG indices return `Green`
     /// (a PG's rollup is only asked for PG nodes in practice).
     pub fn pg_health_rollup(&self, arena_idx: usize) -> PgHealth {
         let mut saw_stopped = false;
@@ -1807,49 +1720,6 @@ impl BrowserState {
         }
     }
 
-    /// Return the `source_id` of the bulletin row under detail focus,
-    /// or `None` if focus is not on a Recent bulletins row.
-    ///
-    /// Used by the `t` cross-link on the PG detail pane: the PG itself
-    /// is not the bulletin source, so the handler must walk the ring to
-    /// find the per-row source. For Processor nodes, the nth matching
-    /// bulletin's `source_id` equals the processor id — the helper works
-    /// there too, so the handler can use it unconditionally.
-    pub fn focused_row_source_id(
-        &self,
-        bulletins: &std::collections::VecDeque<crate::client::BulletinSnapshot>,
-    ) -> Option<String> {
-        let DetailFocus::Section { idx, rows, .. } = &self.detail_focus else {
-            return None;
-        };
-        let arena_idx = *self.visible.get(self.selected)?;
-        let detail = self.details.get(&arena_idx)?;
-        let kind = self.nodes[arena_idx].kind;
-        let sections = DetailSections::for_node(kind);
-        let section = *sections.0.get(*idx)?;
-        if section != DetailSection::RecentBulletins {
-            return None;
-        }
-        let row = rows[*idx];
-        match detail {
-            NodeDetail::Processor(_) => {
-                let source_id = &self.nodes[arena_idx].id;
-                bulletins
-                    .iter()
-                    .filter(|b| b.source_id == *source_id)
-                    .nth(row)
-                    .map(|b| b.source_id.clone())
-            }
-            NodeDetail::ProcessGroup(d) => bulletins
-                .iter()
-                .rev()
-                .filter(|b| b.group_id == d.id)
-                .nth(row)
-                .map(|b| b.source_id.clone()),
-            _ => None,
-        }
-    }
-
     /// List the direct child Process Groups of the PG with the
     /// given `group_id`, in arena order. Non-PG children are
     /// excluded. Returns an empty vec if the PG is not present
@@ -1931,7 +1801,6 @@ impl BrowserState {
                 .map(|n| n.group_id.clone())
                 .unwrap_or_default();
             edges.push(ConnectionEdge {
-                connection_id: node.id.clone(),
                 connection_name: node.name.clone(),
                 direction,
                 opposite_id: opposite_id.clone(),
@@ -1945,8 +1814,8 @@ impl BrowserState {
 
     /// Open the per-flowfile peek modal for the currently-selected
     /// listing row. No-op when no listing is active or no row is
-    /// selected. The actual GET fetch is spawned by T15's verb
-    /// dispatch — this method only sets up modal state.
+    /// selected. The verb handler requests the
+    /// fetch, this method only sets up the modal state.
     pub fn open_queue_listing_peek_modal(&mut self) {
         let Some(listing) = self.queue_listing.as_mut() else {
             return;
@@ -1965,7 +1834,7 @@ impl BrowserState {
     }
 
     /// Close the peek modal. Aborts the in-flight peek fetch handle
-    /// (if any) — `JoinHandle<()>::drop` does NOT abort the task, so
+    /// (if any), `JoinHandle<()>::drop` does NOT abort the task, so
     /// the explicit `.abort()` is needed to stop a pending GET if the
     /// user closes mid-fetch.
     pub fn close_queue_listing_peek_modal(&mut self) {
@@ -2008,7 +1877,7 @@ pub struct TreeNode {
     pub status_summary: NodeStatusSummary,
     /// Bound parameter context for this PG. `None` for non-PG nodes,
     /// unbound PGs, and while the endpoint is still loading. Re-stamped
-    /// on every `ClusterChanged(ParameterContextBindings)` event via
+    /// on every `ParameterContextBindings` update via
     /// `BrowserState::apply_parameter_context_bindings`.
     pub parameter_context_ref: Option<crate::cluster::snapshot::ParameterContextRef>,
 }
@@ -2041,10 +1910,8 @@ pub struct NodeDetailSnapshot {
     pub detail: NodeDetail,
 }
 
-/// Rebuild the Browser arena from `AppState.cluster.snapshot` (the
-/// central-cluster-store refactor replaced the retired `browser_tree`
-/// worker fetch). Called from the `ClusterChanged` arm of the main
-/// loop whenever `RootPgStatus`, `ControllerServices`, or
+/// Rebuild the Browser arena from `AppState.cluster.snapshot`.
+/// Called from the main loop whenever `RootPgStatus`, `ControllerServices`, or
 /// `ConnectionsByPg` updates arrive.
 ///
 /// - Reads the flat node list from `snap.root_pg_status.latest()`.
@@ -2056,7 +1923,7 @@ pub struct NodeDetailSnapshot {
 ///   publishes them into the cluster snapshot).
 ///
 /// When `snap.root_pg_status` hasn't delivered a successful value yet,
-/// the existing arena is left in place — the Browser UI continues
+/// the existing arena is left in place. The Browser UI continues
 /// rendering whatever it had last (Loading placeholder if this is the
 /// very first frame) instead of blanking out mid-frame.
 pub fn rebuild_arena_from_cluster(
@@ -2075,7 +1942,7 @@ pub fn rebuild_arena_from_cluster(
     // Backfill connection endpoint ids from `connections_by_pg`. For
     // each PG's successful fetch, fill in every matching connection's
     // source/destination ids in `NodeStatusSummary::Connection`. PGs
-    // with no successful fetch are silently skipped — the affected
+    // with no successful fetch are silently skipped. The affected
     // connections just render without the `→` cross-link marker.
     let conns: std::collections::HashMap<String, &crate::client::ConnectionEndpointIds> = snap
         .connections_by_pg
@@ -2113,7 +1980,7 @@ pub fn rebuild_arena_from_cluster(
     // `apply_tree_snapshot` buckets all CS children into a synthetic
     // `Folder(ControllerServices)` node regardless of their position in
     // the flat arena. Members whose `parent_group_id` doesn't match any
-    // PG in the arena are silently dropped — they'd have no valid
+    // PG in the arena are silently dropped, they'd have no valid
     // parent row to anchor to.
     if let Some(cs_snap) = snap.controller_services.latest() {
         // Index PG id → arena position once up front. The map owns its
@@ -2142,7 +2009,7 @@ pub fn rebuild_arena_from_cluster(
         }
     }
 
-    // `apply_tree_snapshot` owns the arena-construction logic — folder
+    // `apply_tree_snapshot` owns the arena-construction logic, folder
     // synthesis, selection preservation, expanded-set translation. We
     // stay on top of it by handing it a throwaway `RecursiveSnapshot`
     // built from the assembled flat node list.
@@ -2165,9 +2032,9 @@ pub fn rebuild_arena_from_cluster(
     // Re-stamp parameter_context_ref from the snapshot we already hold.
     // `apply_tree_snapshot` constructs fresh TreeNode literals with
     // `parameter_context_ref: None`, so without this call every arena
-    // rebuild (triggered by `ClusterChanged(RootPgStatus)` etc.) would
+    // rebuild (triggered by `RootPgStatus` etc.) would
     // silently clear the field until the next
-    // `ClusterChanged(ParameterContextBindings)` — typically up to 30 s
+    // `ParameterContextBindings` update, typically up to 30 s
     // of stale-`None` between events.
     if let Some(map) = snap.parameter_context_bindings.latest() {
         state.browser.apply_parameter_context_bindings(map);
@@ -2176,11 +2043,11 @@ pub fn rebuild_arena_from_cluster(
 
 /// Re-stamp `FlowIndexEntry.version_state` for ProcessGroup entries from
 /// the cluster snapshot. O(|entries|) walk; no full FlowIndex rebuild.
-/// Called from the main loop on every `ClusterChanged(VersionControl)` event.
+/// Called from the main loop on every `VersionControl` update.
 ///
 /// When the endpoint hasn't fetched successfully yet (or has just failed
-/// without `last_ok`), every entry's `version_state` is cleared to `None`
-/// — keeps the field honest after context switch.
+/// without `last_ok`), every entry's `version_state` is cleared to `None`,
+/// keeps the field honest after context switch.
 pub fn redraw_version_control(
     state: &mut crate::app::state::AppState,
     snapshot: &crate::cluster::snapshot::ClusterSnapshot,
@@ -2191,7 +2058,9 @@ pub fn redraw_version_control(
     let map = snapshot.version_control.latest();
     for e in &mut idx.entries {
         if matches!(e.kind, NodeKind::ProcessGroup) {
-            e.version_state = map.and_then(|m| m.by_pg_id.get(&e.id)).map(|s| s.state);
+            e.version_state = map
+                .and_then(|m| m.by_pg_id.get(&e.id))
+                .map(|s| s.state.clone());
         } else {
             e.version_state = None;
         }
@@ -2347,7 +2216,7 @@ pub fn apply_tree_snapshot(state: &mut BrowserState, snap: RecursiveSnapshot) {
     // 6) Commit the new arena, then rebuild visible + translate selection.
     //    `detail_focus` is taken aside (defaulting to Tree) so we can
     //    re-apply it in step 8 only when the selection lands back on
-    //    the same node — otherwise the carried-over section index
+    //    the same node, otherwise the carried-over section index
     //    would point at unrelated content on a different node.
     let prev_detail_focus = std::mem::take(&mut state.detail_focus);
     state.nodes = nodes;
@@ -2377,7 +2246,7 @@ pub fn apply_tree_snapshot(state: &mut BrowserState, snap: RecursiveSnapshot) {
 
     // 8) Restore detail focus when the selection landed on the same
     //    (id, kind). Section list is keyed off node kind, which is
-    //    pinned by the (id, kind) match — so the carried-over `idx`
+    //    pinned by the (id, kind) match, so the carried-over `idx`
     //    still indexes the same section. Without this, the user's
     //    right-pane focus, per-section row cursor, and horizontal
     //    scroll were wiped on every periodic cluster tick.
@@ -2475,12 +2344,12 @@ pub struct FlowIndexEntry {
     pub kind: NodeKind,
     /// Display name shown in the Name column.
     pub name: String,
-    /// Group path for the Path column — e.g. `"root/ingest/enrich"`,
+    /// Group path for the Path column, e.g. `"root/ingest/enrich"`,
     /// or `"(root)"` for the root PG.
     pub group_path: String,
     /// Type-specific state chip for the State column.
     pub state: StateBadge,
-    /// Lowercased `"{name}   {kind_label}   {group_path}"` — the
+    /// Lowercased `"{name}   {kind_label}   {group_path}"`. The
     /// haystack nucleo searches against. Highlight positions from the
     /// matcher index into this string.
     pub haystack: String,
@@ -2488,7 +2357,7 @@ pub struct FlowIndexEntry {
     /// snapshot by `redraw_version_control`. Always `None` for non-PG
     /// kinds; `None` for unversioned PGs and while the endpoint is
     /// `Loading`.
-    pub version_state: Option<nifi_rust_client::dynamic::types::VersionControlInformationDtoState>,
+    pub version_state: Option<nifi_rust_client::types::VersionControlInformationDtoState>,
 }
 
 #[derive(Debug)]

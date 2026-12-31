@@ -44,11 +44,7 @@ impl ViewKeyHandler for BulletinsHandler {
                 let Some(msg) = msg else {
                     return Some(UpdateResult::default());
                 };
-                let preview: String = msg.chars().take(40).collect();
-                match state.copy_to_clipboard(msg) {
-                    Ok(()) => state.post_info(format!("copied: {preview}")),
-                    Err(err) => state.post_warning(format!("clipboard: {err}")),
-                }
+                super::clipboard_copy(state, &msg);
             }
             BulletinsVerb::ClearFilters => state.bulletins.clear_filters(),
             BulletinsVerb::Common(CommonVerb::OpenSearch) => {
@@ -57,21 +53,17 @@ impl ViewKeyHandler for BulletinsHandler {
             BulletinsVerb::OpenDetail => {
                 state.bulletins.open_detail_modal();
             }
-            // Bulletins auto-refreshes; verb kept for parity but no state mutation.
-            BulletinsVerb::Common(CommonVerb::Refresh) => {}
-            // SearchNext/SearchPrev are only active when the modal is open; they
-            // are routed through handle_modal_verb and never reach this path.
-            BulletinsVerb::Common(CommonVerb::SearchNext)
-            | BulletinsVerb::Common(CommonVerb::SearchPrev) => {}
-            // Close: bulletins doesn't use Esc as a top-level verb (Esc cancels
-            // text input or closes the detail modal via FocusAction::Ascend);
-            // this arm exists only to make the match exhaustive.
-            BulletinsVerb::Common(CommonVerb::Close) => {}
+            // Not in `BulletinsVerb::all()`, so no key maps to these.
+            BulletinsVerb::Common(
+                CommonVerb::Refresh
+                | CommonVerb::SearchNext
+                | CommonVerb::SearchPrev
+                | CommonVerb::Close,
+            ) => {}
         }
         Some(UpdateResult {
             redraw: true,
             intent: None,
-            tracer_followup: None,
             sparkline_followup: None,
             queue_listing_followup: None,
             tracer_diff_followup: None,
@@ -87,8 +79,7 @@ impl ViewKeyHandler for BulletinsHandler {
             FocusAction::Down => state.bulletins.move_selection_down(),
             FocusAction::First => state.bulletins.goto_oldest(),
             FocusAction::Last => state.bulletins.goto_newest(),
-            // Descend: return None so the central dispatcher applies Rule 1a
-            // (Enter-fallback to default_cross_link → Browser).
+            // Enter: the dispatcher then follows `default_cross_link`.
             FocusAction::Descend => return None,
             // Ascend: no-op at root level.
             FocusAction::Ascend => return None,
@@ -103,7 +94,6 @@ impl ViewKeyHandler for BulletinsHandler {
         Some(UpdateResult {
             redraw: true,
             intent: None,
-            tracer_followup: None,
             sparkline_followup: None,
             queue_listing_followup: None,
             tracer_diff_followup: None,
@@ -145,10 +135,7 @@ impl ViewKeyHandler for BulletinsHandler {
         if modal_search_active {
             return handle_modal_search_input(state, key);
         }
-        // Existing list-search path (unchanged):
-        if state.bulletins.text_input.is_some()
-            && matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT)
-        {
+        if state.bulletins.text_input.is_some() && super::is_text_key(key) {
             handle_text_input(state, key)
         } else {
             None
@@ -165,10 +152,8 @@ fn handle_modal_focus(state: &mut AppState, action: FocusAction) -> Option<Updat
         FocusAction::PageDown => state.bulletins.modal_page_down(),
         FocusAction::First => state.bulletins.modal_jump_top(),
         FocusAction::Last => state.bulletins.modal_jump_bottom(),
-        // Enter is intentionally a no-op inside the modal: double-pressing
-        // Enter while using `/` search used to commit the search and then
-        // jump to Browser, which was a surprising navigation. Use `g` on
-        // the Bulletins tab to jump to the source in Browser.
+        // Enter does nothing, so that pressing it twice in a search does not
+        // jump to Browser.
         FocusAction::Descend => return Some(UpdateResult::default()),
         FocusAction::Ascend => state.bulletins.close_detail_modal(),
         FocusAction::Left | FocusAction::Right | FocusAction::NextPane | FocusAction::PrevPane => {
@@ -178,7 +163,6 @@ fn handle_modal_focus(state: &mut AppState, action: FocusAction) -> Option<Updat
     Some(UpdateResult {
         redraw: true,
         intent: None,
-        tracer_followup: None,
         sparkline_followup: None,
         queue_listing_followup: None,
         tracer_diff_followup: None,
@@ -196,15 +180,11 @@ fn handle_detail_modal_verb(state: &mut AppState, v: BulletinsDetailModalVerb) -
         V::Common(CommonVerb::SearchPrev) => state.bulletins.modal_search_cycle_prev(),
         V::Common(CommonVerb::Copy) => {
             if let Some(msg) = state.bulletins.modal_copy_message() {
-                let preview: String = msg.chars().take(40).collect();
-                match state.copy_to_clipboard(msg) {
-                    Ok(()) => state.post_info(format!("copied: {preview}")),
-                    Err(err) => state.post_warning(format!("clipboard: {err}")),
-                }
+                super::clipboard_copy(state, &msg);
             }
         }
         V::Common(CommonVerb::Close) => state.bulletins.close_detail_modal(),
-        // Refresh is a no-op — the detail modal is a static snapshot
+        // Refresh is a no-op. The detail modal is a static snapshot
         // taken when the user pressed `i`; the live Bulletins ring
         // keeps updating in the background.
         V::Common(CommonVerb::Refresh) => {}
@@ -212,7 +192,6 @@ fn handle_detail_modal_verb(state: &mut AppState, v: BulletinsDetailModalVerb) -
     UpdateResult {
         redraw: true,
         intent: None,
-        tracer_followup: None,
         sparkline_followup: None,
         queue_listing_followup: None,
         tracer_diff_followup: None,
@@ -225,13 +204,14 @@ fn handle_modal_search_input(state: &mut AppState, key: KeyEvent) -> Option<Upda
         KeyCode::Esc => state.bulletins.modal_search_cancel(),
         KeyCode::Enter => state.bulletins.modal_search_commit(),
         KeyCode::Backspace => state.bulletins.modal_search_pop(),
-        KeyCode::Char(ch) => state.bulletins.modal_search_push(ch),
-        _ => return Some(UpdateResult::default()),
+        KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            state.bulletins.modal_search_push(ch);
+        }
+        _ => return None,
     }
     Some(UpdateResult {
         redraw: true,
         intent: None,
-        tracer_followup: None,
         sparkline_followup: None,
         queue_listing_followup: None,
         tracer_diff_followup: None,
@@ -247,7 +227,6 @@ fn handle_text_input(state: &mut AppState, key: KeyEvent) -> Option<UpdateResult
             Some(UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -259,7 +238,6 @@ fn handle_text_input(state: &mut AppState, key: KeyEvent) -> Option<UpdateResult
             Some(UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -271,52 +249,33 @@ fn handle_text_input(state: &mut AppState, key: KeyEvent) -> Option<UpdateResult
             Some(UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
             })
         }
-        KeyCode::Char('v') if key.modifiers == KeyModifiers::NONE => {
-            match state.get_from_clipboard() {
-                Ok(text) => {
-                    let prev = state.bulletins.selected_ring_index();
-                    for ch in text.chars() {
-                        state.bulletins.push_text_input(ch, prev);
-                    }
-                }
-                Err(err) => {
-                    state.post_warning(format!("clipboard paste: {err}"));
-                }
-            }
-            Some(UpdateResult {
-                redraw: true,
-                intent: None,
-                tracer_followup: None,
-                sparkline_followup: None,
-                queue_listing_followup: None,
-                tracer_diff_followup: None,
-            })
+        KeyCode::Char('v') if key.modifiers == KeyModifiers::CONTROL => {
+            let prev = state.bulletins.selected_ring_index();
+            super::paste_into(state, |s, ch| s.bulletins.push_text_input(ch, prev));
+            Some(UpdateResult::redraw())
         }
-        KeyCode::Char('x') if key.modifiers == KeyModifiers::NONE => {
+        KeyCode::Char('x') if key.modifiers == KeyModifiers::CONTROL => {
             let text = state
                 .bulletins
                 .text_input_value()
                 .unwrap_or_default()
                 .to_owned();
-            if !text.is_empty() {
-                let _ = state.copy_to_clipboard(text);
+            if super::cut_to_clipboard(state, text) {
+                let prev = state.bulletins.selected_ring_index();
+                while state
+                    .bulletins
+                    .text_input_value()
+                    .is_some_and(|v| !v.is_empty())
+                {
+                    state.bulletins.pop_text_input(prev);
+                }
             }
-            let prev = state.bulletins.selected_ring_index();
-            state.bulletins.cancel_text_input(prev);
-            Some(UpdateResult {
-                redraw: true,
-                intent: None,
-                tracer_followup: None,
-                sparkline_followup: None,
-                queue_listing_followup: None,
-                tracer_diff_followup: None,
-            })
+            Some(UpdateResult::redraw())
         }
         KeyCode::Char(ch) => {
             let prev = state.bulletins.selected_ring_index();
@@ -324,7 +283,6 @@ fn handle_text_input(state: &mut AppState, key: KeyEvent) -> Option<UpdateResult
             Some(UpdateResult {
                 redraw: true,
                 intent: None,
-                tracer_followup: None,
                 sparkline_followup: None,
                 queue_listing_followup: None,
                 tracer_diff_followup: None,
@@ -344,7 +302,7 @@ mod tests {
     use serial_test::serial;
 
     /// Merge the given bulletins into the cluster-owned ring and mirror
-    /// them into `state.bulletins` via `redraw_bulletins` — the
+    /// them into `state.bulletins` via `redraw_bulletins`. The
     /// equivalent of the old `BulletinsPayload` data-event path.
     fn apply_bulletins(state: &mut AppState, bulletins: Vec<BulletinSnapshot>) {
         use crate::cluster::snapshot::FetchMeta;
@@ -429,7 +387,7 @@ mod tests {
 
     #[test]
     fn on_bulletins_tab_e_is_now_noop() {
-        // Regression guard: `e` no longer toggles error filter in Bulletins.
+        // `e` is not bound in Bulletins.
         let mut s = fresh_state();
         let c = tiny_config();
         s.current_tab = ViewId::Bulletins;
@@ -532,7 +490,7 @@ mod tests {
         s.current_tab = ViewId::Bulletins;
         update(&mut s, key(KeyCode::Char('/'), KeyModifiers::NONE), &c);
         update(&mut s, key(KeyCode::Char('f'), KeyModifiers::NONE), &c);
-        // Shift+K is a printable character — it should be captured into the
+        // Shift+K is a printable character. It should be captured into the
         // filter buffer, not escape to the global handler. The user must Esc
         // out of text-input mode first to use K as an app-wide command.
         update(&mut s, key(KeyCode::Char('K'), KeyModifiers::SHIFT), &c);
@@ -601,14 +559,12 @@ mod tests {
 
     #[test]
     fn bare_g_produces_app_goto_not_group_cycle() {
-        // After the keybind redesign, `g` maps to AppAction::Goto
-        // and no longer cycles group-by mode (which moved to Y).
         let mut s = fresh_state();
         let c = tiny_config();
         s.current_tab = ViewId::Bulletins;
         let before_mode = s.bulletins.group_mode;
         update(&mut s, key(KeyCode::Char('g'), KeyModifiers::NONE), &c);
-        // Group mode MUST NOT have changed — `g` now maps to AppAction::Goto.
+        // Group mode MUST NOT have changed, because `g` is the goto chord.
         assert_eq!(
             s.bulletins.group_mode, before_mode,
             "`g` must not cycle group mode after keybind redesign"
@@ -742,7 +698,7 @@ mod tests {
         assert!(s.bulletins.selected < before, "Up still works");
     }
 
-    // ---- New tests for typed handle_verb / handle_focus / Rule 1a ----
+    // ---- handle_verb, handle_focus and the Enter fallback ----
 
     #[test]
     fn number_keys_toggle_severity_filters() {
@@ -778,7 +734,7 @@ mod tests {
 
     #[test]
     fn enter_fallback_produces_browser_crosslink() {
-        // Rule 1a: Bulletins has no local descent target, so Enter
+        // Bulletins has no local descent target, so Enter
         // (FocusAction::Descend) returns None from handle_focus; the
         // central dispatcher then falls back to the default cross-link.
         use crate::app::state::ViewKeyHandler;
@@ -816,56 +772,6 @@ mod tests {
         let before = s.bulletins.selected;
         super::BulletinsHandler::handle_focus(&mut s, FocusAction::Down);
         assert_eq!(s.bulletins.selected, before + 1);
-    }
-
-    #[test]
-    #[serial(clipboard)]
-    fn paste_inserts_clipboard_text_into_search() {
-        let mut s = fresh_state();
-        let c = tiny_config();
-        s.current_tab = ViewId::Bulletins;
-        // Enter search mode.
-        update(&mut s, key(KeyCode::Char('/'), KeyModifiers::NONE), &c);
-        assert!(
-            s.bulletins.text_input.is_some(),
-            "must be in text-input mode"
-        );
-        // Copy a string to clipboard; skip test if clipboard is unavailable (CI).
-        if s.copy_to_clipboard("hello".into()).is_err() {
-            return;
-        }
-        // Verify the round-trip actually works on this system before asserting.
-        // On some headless environments the write may not stick; skip if so.
-        match s.get_from_clipboard() {
-            Ok(ref v) if v == "hello" => {}
-            _ => return,
-        }
-        // Press 'v' to paste.
-        update(&mut s, key(KeyCode::Char('v'), KeyModifiers::NONE), &c);
-        assert_eq!(s.bulletins.text_input_value(), Some("hello"));
-    }
-
-    #[test]
-    #[serial(clipboard)]
-    fn cut_cancels_text_input_mode() {
-        // Verifies the structural behaviour of 'x' (cancel text-input) without
-        // relying on clipboard availability.  A separate integration scenario
-        // would cover the copy-to-clipboard half.
-        let mut s = fresh_state();
-        let c = tiny_config();
-        s.current_tab = ViewId::Bulletins;
-        // Enter search mode and type a query.
-        update(&mut s, key(KeyCode::Char('/'), KeyModifiers::NONE), &c);
-        update(&mut s, key(KeyCode::Char('a'), KeyModifiers::NONE), &c);
-        update(&mut s, key(KeyCode::Char('b'), KeyModifiers::NONE), &c);
-        assert_eq!(s.bulletins.text_input_value(), Some("ab"));
-        // Press 'x' to cut.
-        update(&mut s, key(KeyCode::Char('x'), KeyModifiers::NONE), &c);
-        // text_input mode is cancelled (cut calls cancel_text_input).
-        assert!(
-            s.bulletins.text_input.is_none(),
-            "text_input should be cancelled after cut"
-        );
     }
 
     #[test]
@@ -915,10 +821,7 @@ mod tests {
 
     #[test]
     fn modal_open_enter_is_noop_does_not_jump_or_close() {
-        // Regression: double-Enter while using `/`-search inside the modal
-        // used to commit the search and then jump to Browser. Enter inside
-        // the modal is now a no-op; `g` on the Bulletins tab is the sole
-        // way to jump to the source.
+        // The second Enter of a search must not jump to Browser.
         let mut s = fresh_state();
         let c = tiny_config();
         s.current_tab = ViewId::Bulletins;
@@ -1081,5 +984,19 @@ mod tests {
             banner_msg.starts_with("copied:") || banner_msg.starts_with("clipboard:"),
             "expected a copy banner, got {banner_msg:?}"
         );
+    }
+
+    #[test]
+    fn control_chords_are_not_typed_into_the_modal_search() {
+        let mut s = fresh_state();
+        let c = tiny_config();
+        s.current_tab = ViewId::Bulletins;
+        seed_one_bulletin(&mut s);
+        update(&mut s, key(KeyCode::Char('i'), KeyModifiers::NONE), &c);
+        update(&mut s, key(KeyCode::Char('/'), KeyModifiers::NONE), &c);
+        update(&mut s, key(KeyCode::Char('c'), KeyModifiers::CONTROL), &c);
+        let modal = s.bulletins.detail_modal.as_ref().unwrap();
+        assert_eq!(modal.search.as_ref().unwrap().query, "");
+        assert!(s.should_quit, "Ctrl+C must quit from the search input");
     }
 }

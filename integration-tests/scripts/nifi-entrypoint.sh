@@ -1,6 +1,7 @@
 #!/bin/sh
 set -e
 
+# shellcheck source=/dev/null
 . /opt/nifi/scripts/common.sh
 
 prop_replace 'nifi.security.keystore'           "${KEYSTORE_PATH}"

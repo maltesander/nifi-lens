@@ -4,6 +4,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
@@ -28,10 +29,77 @@ pub struct SearchState {
     /// True once the user pressed `Enter`. `n`/`N` only work in this
     /// state.
     pub committed: bool,
-    /// Matches in pre-wrap coordinates. Recomputed on every query edit.
+    /// Matches in pre-wrap coordinates, in text order. Recomputed on
+    /// every query edit.
     pub matches: Vec<MatchSpan>,
     /// Index into `matches`; `None` when `matches` is empty.
     pub current: Option<usize>,
+    /// Set when `current` changes. The renderer takes it once to bring
+    /// the match into view, so the user can still scroll away from it.
+    pub reveal: bool,
+}
+
+impl SearchState {
+    /// Store new matches and select the first one.
+    pub fn set_matches(&mut self, matches: Vec<MatchSpan>) {
+        self.current = (!matches.is_empty()).then_some(0);
+        self.matches = matches;
+        self.reveal = true;
+    }
+
+    /// Store matches for a changed text and keep the selection index
+    /// where possible.
+    pub fn refresh_matches(&mut self, matches: Vec<MatchSpan>) {
+        let last = matches.len().checked_sub(1);
+        self.current = last.map(|last| self.current.unwrap_or(0).min(last));
+        self.matches = matches;
+    }
+
+    /// Select the next match, wrapping around. Needs a committed search.
+    pub fn select_next(&mut self) {
+        self.step(1);
+    }
+
+    /// Select the previous match, wrapping around. Needs a committed search.
+    pub fn select_prev(&mut self) {
+        self.step(self.matches.len().saturating_sub(1));
+    }
+
+    fn step(&mut self, by: usize) {
+        if self.committed && !self.matches.is_empty() {
+            self.current = Some((self.current.unwrap_or(0) + by) % self.matches.len());
+            self.reveal = true;
+        }
+    }
+
+    /// The selected match.
+    pub fn current_match(&self) -> Option<MatchSpan> {
+        self.matches.get(self.current?).copied()
+    }
+
+    /// The selected match, once after every change of the selection.
+    pub fn take_reveal(&mut self) -> Option<MatchSpan> {
+        std::mem::take(&mut self.reveal)
+            .then(|| self.current_match())
+            .flatten()
+    }
+
+    /// Highlight for the character at `byte` in line `line_idx`, if a
+    /// match covers it.
+    pub fn style_at(&self, line_idx: usize, byte: usize) -> Option<Style> {
+        let after = self
+            .matches
+            .partition_point(|m| (m.line_idx, m.byte_start) <= (line_idx, byte));
+        let idx = after.checked_sub(1)?;
+        let m = self.matches.get(idx)?;
+        (m.line_idx == line_idx && byte < m.byte_end).then(|| {
+            if self.current == Some(idx) {
+                theme::search_match_active()
+            } else {
+                theme::search_match()
+            }
+        })
+    }
 }
 
 /// Render the in-progress search input as `/ {query}_` on the given
@@ -50,7 +118,7 @@ pub fn render_search_input(frame: &mut Frame, area: Rect, search: &SearchState) 
 /// the user is typing, and `/ {query} (n/m)` once committed. Returns
 /// silently if both `input_active` and `committed` are false. Differs
 /// from [`render_search_input`] in that it stays visible after Enter
-/// and surfaces the match counter — useful for modals that keep the
+/// and surfaces the match counter, useful for modals that keep the
 /// search reference visible alongside `n`/`N` navigation.
 pub fn render_search_strip(frame: &mut Frame, area: Rect, search: &SearchState) {
     if !search.input_active && !search.committed {
@@ -59,7 +127,11 @@ pub fn render_search_strip(frame: &mut Frame, area: Rect, search: &SearchState) 
     let match_info = match search.matches.len() {
         0 if search.committed => " (0 matches)".to_string(),
         0 => String::new(),
-        n => format!(" ({}/{})", search.current.map(|i| i + 1).unwrap_or(0), n),
+        n => {
+            let more = if n == MAX_MATCHES { "+" } else { "" };
+            let current = search.current.map_or(0, |i| i + 1);
+            format!(" ({current}/{n}{more})")
+        }
     };
     let line = Line::from(vec![
         Span::styled("/", theme::accent()),
@@ -71,27 +143,42 @@ pub fn render_search_strip(frame: &mut Frame, area: Rect, search: &SearchState) 
     frame.render_widget(Paragraph::new(line), area);
 }
 
-/// Case-insensitive, non-overlapping substring search. Returns matches
-/// in pre-wrap coordinates. Input is split on `\n`; each line is
-/// searched independently. Empty `query` returns an empty vec.
+/// Most matches kept for one search. A short query on a large body can
+/// hit on nearly every line, and nobody steps through that many.
+pub const MAX_MATCHES: usize = 10_000;
+
+/// Case-insensitive (ASCII), non-overlapping substring search. Returns
+/// matches in pre-wrap coordinates. Input is split on `\n` and each line
+/// is searched on its own. Empty `query` returns an empty vec.
 pub fn compute_matches(body: &str, query: &str) -> Vec<MatchSpan> {
-    if query.is_empty() {
-        return Vec::new();
-    }
-    let lq = query.to_ascii_lowercase();
+    compute_line_matches(body.split('\n'), query)
+}
+
+/// Like [`compute_matches`], for a body that is already split into lines.
+/// Stops after [`MAX_MATCHES`].
+pub fn compute_line_matches<'a>(
+    lines: impl Iterator<Item = &'a str>,
+    query: &str,
+) -> Vec<MatchSpan> {
     let mut out = Vec::new();
-    for (line_idx, line) in body.split('\n').enumerate() {
-        let ll = line.to_ascii_lowercase();
-        let mut from = 0;
-        while let Some(rel) = ll[from..].find(&lq) {
-            let start = from + rel;
-            let end = start + lq.len();
+    if query.is_empty() {
+        return out;
+    }
+    let query = query.to_ascii_lowercase();
+    let mut lower = String::new();
+    for (line_idx, line) in lines.enumerate() {
+        lower.clear();
+        lower.push_str(line);
+        lower.make_ascii_lowercase();
+        for (byte_start, hit) in lower.match_indices(&query) {
             out.push(MatchSpan {
                 line_idx,
-                byte_start: start,
-                byte_end: end,
+                byte_start,
+                byte_end: byte_start + hit.len(),
             });
-            from = end;
+            if out.len() == MAX_MATCHES {
+                return out;
+            }
         }
     }
     out
@@ -158,5 +245,25 @@ mod tests {
         assert_eq!(m[0].byte_end, 2);
         assert_eq!(m[1].byte_start, 2);
         assert_eq!(m[1].byte_end, 4);
+    }
+
+    #[test]
+    fn matches_are_capped() {
+        let m = compute_matches(&"a".repeat(3 * MAX_MATCHES), "a");
+        assert_eq!(m.len(), MAX_MATCHES);
+    }
+
+    #[test]
+    fn style_at_covers_exactly_the_match() {
+        let s = SearchState {
+            matches: compute_matches("x\nab ab", "ab"),
+            current: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(s.style_at(0, 0), None);
+        assert_eq!(s.style_at(1, 1), Some(theme::search_match()));
+        assert_eq!(s.style_at(1, 2), None);
+        assert_eq!(s.style_at(1, 3), Some(theme::search_match_active()));
+        assert_eq!(s.style_at(2, 0), None);
     }
 }

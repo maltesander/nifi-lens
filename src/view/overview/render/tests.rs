@@ -28,16 +28,14 @@ fn seed_root_pg(state: &mut OverviewState, root_pg: RootPgStatusSnapshot) {
 }
 
 /// Mirror what `redraw_controller_status` would do: write the
-/// supplied snapshot into `state.controller`. Replaces the pre-Task-8
-/// `apply_payload(PgStatus(..))` path in render tests.
+/// supplied snapshot into `state.controller`.
 fn seed_controller_status(state: &mut OverviewState, controller: ControllerStatusSnapshot) {
     state.controller = Some(controller);
 }
 
 /// Mirror what `redraw_sysdiag` would do: write the `nodes` /
 /// `repositories_summary` projections without threading an
-/// `&mut AppState`. Replaces the pre-Task-8
-/// `apply_payload(SystemDiag(..))` path in render tests.
+/// `&mut AppState`.
 fn seed_sysdiag(state: &mut OverviewState, diag: &crate::client::overview::SystemDiagSnapshot) {
     use crate::view::overview::state::RepositoriesSummary;
     crate::client::overview::update_nodes(&mut state.nodes, diag, None, None);
@@ -63,8 +61,7 @@ fn seed_sysdiag(state: &mut OverviewState, diag: &crate::client::overview::Syste
 /// Render-test shim: build the sparkline + noisy-components
 /// projections that `redraw_bulletin_projections` would produce
 /// against the cluster ring, without constructing a full
-/// `AppState`. Keeps the pre-Task-7 snapshot expectations stable
-/// for snapshot tests that feed bulletins as a vector.
+/// `AppState`.
 fn seed_bulletin_projections_from_bulletins(
     state: &mut OverviewState,
     bulletins: &[BulletinSnapshot],
@@ -73,7 +70,7 @@ fn seed_bulletin_projections_from_bulletins(
     use super::super::state::{SPARKLINE_MINUTES, parse_iso_seconds};
     use std::collections::HashMap;
 
-    // Sparkline — mirror the bulk of `redraw_bulletin_projections`.
+    // Sparkline: mirror the bulk of `redraw_bulletin_projections`.
     let epoch_secs = state
         .sparkline_epoch_secs
         .unwrap_or_else(|| (fetched_secs / 60) * 60);
@@ -81,9 +78,7 @@ fn seed_bulletin_projections_from_bulletins(
     let new_epoch = if minutes_elapsed > 0 {
         let shift = minutes_elapsed.min(SPARKLINE_MINUTES);
         state.sparkline.rotate_left(shift);
-        for i in (SPARKLINE_MINUTES - shift)..SPARKLINE_MINUTES {
-            state.sparkline[i] = BulletinBucket::default();
-        }
+        state.sparkline[SPARKLINE_MINUTES - shift..].fill(BulletinBucket::default());
         epoch_secs + (minutes_elapsed as i64 * 60)
     } else {
         epoch_secs
@@ -178,8 +173,8 @@ fn snapshot_healthy_cluster() {
             up_to_date: 0,
         },
     );
-    // Render reads `state.root_pg` and `state.cs_counts` directly
-    // — seed the projections that `redraw_components` would
+    // Render reads `state.root_pg` and `state.cs_counts` directly,
+    // seed the projections that `redraw_components` would
     // normally populate from the cluster snapshot.
     seed_root_pg(
         &mut state,
@@ -343,8 +338,6 @@ fn snapshot_unhealthy_cluster() {
             up_to_date: 0,
         },
     );
-    // Hand-build the bulletin-derived projections matching the
-    // pre-Task-7 output.
     seed_bulletin_projections_from_bulletins(&mut state, &bulletins, T0 as i64);
     seed_root_pg(
         &mut state,
@@ -751,12 +744,12 @@ fn queues_panel_scrolls_to_selected() {
     );
 }
 
-// ── T21 helpers and snapshot tests ───────────────────────────────────────
+// ── Node helpers and snapshot tests ───────────────────────────────────────
 
 /// Build a two-node `AppState` with sysdiag pre-seeded and basic
 /// controller/root-pg/cs data for a complete render.  The cluster-nodes
 /// snapshot is NOT yet applied, so every `NodeHealthRow` has
-/// `cluster = None` — this is the `any_cluster = false` baseline.
+/// `cluster = None`. This is the `any_cluster = false` baseline.
 fn seed_state_with_two_nodes() -> crate::app::state::AppState {
     use crate::client::overview::{
         GcSnapshot, NodeDiagnostics, RepoUsage, SystemDiagAggregate, SystemDiagSnapshot,
@@ -1003,8 +996,7 @@ fn snapshot_overview_with_dead_node() {
 #[test]
 fn snapshot_overview_standalone_no_badges() {
     // No cluster-nodes snapshot applied. Every row has cluster = None,
-    // so any_cluster = false and the pre-T20 4-column layout is
-    // preserved (no badge column, old title format).
+    // so the table has no badge column.
     let state = seed_state_with_two_nodes();
     insta::assert_snapshot!(
         "overview_standalone_no_badges",
@@ -1012,7 +1004,7 @@ fn snapshot_overview_standalone_no_badges() {
     );
 }
 
-// ── T24 cert-chip column tests ────────────────────────────────────────────
+// ── Cert-chip column tests ────────────────────────────────────────────
 
 /// Fixed "now" shared with node_detail tests: 2026-04-24T00:00Z.
 fn fixed_now() -> time::OffsetDateTime {
@@ -1185,7 +1177,7 @@ fn snapshot_reporting_tasks_row_empty() {
         "must keep [t] chip on empty row: {out:?}"
     );
     // Verify the row has no numeric slot after "Reporting tasks   0" by
-    // checking the snapshot visually — a simple string check is sufficient
+    // checking the snapshot visually. A simple string check is sufficient
     // since `insta::assert_snapshot!` below pins the exact output.
     insta::assert_snapshot!("reporting_tasks_row_empty", out);
 }

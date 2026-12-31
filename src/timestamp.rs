@@ -45,7 +45,7 @@ pub struct TimestampConfig {
 /// Parse NiFi's wire timestamp formats into an `OffsetDateTime` (UTC).
 ///
 /// Returns `None` for any input that does not match one of the two
-/// expected shapes — callers should fall back to rendering the raw
+/// expected shapes. Callers should fall back to rendering the raw
 /// string.
 ///
 /// Leading and trailing whitespace is trimmed before parsing; inner
@@ -80,7 +80,7 @@ pub fn parse_nifi_timestamp(raw: &str) -> Option<OffsetDateTime> {
 
 /// Format `dt` for display. `now` is used only by the `Short` preset
 /// to decide "today vs older"; render call sites pass `OffsetDateTime::now_utc()`.
-/// `with_ms` forces millisecond precision regardless of preset —
+/// `with_ms` forces millisecond precision regardless of preset,
 /// Tracer passes `true` for event detail rows.
 ///
 /// Preset output shapes:
@@ -170,7 +170,7 @@ pub fn format(
 /// Synthesize an ISO-8601 timestamp for NiFi's legacy time-only bulletin
 /// format (`HH:MM:SS UTC` or `HH:MM:SS.mmm UTC`). NiFi < 2.7.2 omits
 /// `timestampIso` on bulletin entities and ships `timestamp` as wall-clock
-/// time only — no date — so [`parse_nifi_timestamp`] rejects it. Combining
+/// time only (no date) so [`parse_nifi_timestamp`] rejects it. Combining
 /// the time with `now`'s UTC date lets the rest of the app treat all
 /// versions uniformly.
 ///
@@ -220,7 +220,7 @@ pub fn synthesize_iso_from_time_only(raw: &str, now: OffsetDateTime) -> Option<S
 // ages). Both produce the compact `"5s"`/`"3m"`/`"2h"` format.
 
 /// Returns a compact, floor-rounded age string suitable for a fixed-width
-/// table column: `"Ns"` (0–59 s), `"Nm"` (1–59 min), `"Nh"` (≥ 1 h).
+/// table column: `"Ns"` (0-59 s), `"Nm"` (1-59 min), `"Nh"` (≥ 1 h).
 /// Returns an em-dash for `None`.
 pub fn format_age(d: Option<Duration>) -> String {
     let Some(d) = d else {

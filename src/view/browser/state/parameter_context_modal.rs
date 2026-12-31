@@ -7,12 +7,19 @@ use crate::client::parameter_context::{ParameterContextNode, ParameterEntry};
 use crate::widget::modal::LoadStatus;
 use crate::widget::scroll::VerticalScrollState;
 use crate::widget::search::SearchState;
+use crate::widget::text::{fit_to_width, one_line};
 
 /// Async load state for the Parameter context modal's chain payload.
 pub type ParameterContextLoad = LoadStatus<Vec<ParameterContextNode>>;
 
+/// Table column widths, shared with the renderer.
+pub(crate) const FLAG_W: usize = 5;
+pub(crate) const NAME_W: usize = 22;
+pub(crate) const VALUE_W: usize = 22;
+pub(crate) const FROM_W: usize = 18;
+
 /// Which pane of the parameter-context modal has keyboard focus.
-/// Default is `Sidebar` — the user starts on the chain list and
+/// Default is `Sidebar`. The user starts on the chain list and
 /// presses Enter to move focus to the Body (params table).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ParameterContextPane {
@@ -47,6 +54,32 @@ pub struct ParameterContextModalState {
 }
 
 impl ParameterContextModalState {
+    /// Contexts in the loaded chain, or 0.
+    pub fn chain_len(&self) -> usize {
+        match &self.load {
+            ParameterContextLoad::Loaded(chain) => chain.len(),
+            _ => 0,
+        }
+    }
+
+    /// Select a context in the sidebar, clamped to the chain.
+    pub fn select_context(&mut self, index: usize) {
+        let index = index.min(self.chain_len().saturating_sub(1));
+        if index != self.sidebar_index {
+            self.sidebar_index = index;
+            if self.by_context_mode {
+                self.reset_body();
+            }
+        }
+    }
+
+    /// Call when the body shows other lines than before: search matches
+    /// and the scroll offset belong to the old ones.
+    pub fn reset_body(&mut self) {
+        self.search = None;
+        self.scroll.jump_top();
+    }
+
     pub fn pending(
         originating_pg_id: String,
         originating_pg_path: String,
@@ -67,135 +100,60 @@ impl ParameterContextModalState {
         }
     }
 
-    /// Build the flat string body that the search primitives operate on.
-    ///
-    /// The output MUST be byte-for-byte identical to the plain text that
-    /// `render_flat` / `render_by_context` produce, line-for-line, so that
-    /// `MatchSpan` byte offsets computed by `compute_matches` land on the
-    /// correct rendered spans in `apply_search_highlights`.
-    ///
-    /// Column widths here mirror the constants in the render module (22/22/12).
-    /// Line 0 is the column-header line; line 1 is a separator placeholder
-    /// (the actual rendered separator is area-width `─` chars that searches
-    /// never match, so any single-line placeholder works). Data rows start
-    /// at line 2, matching `render_flat`'s `all_lines` layout.
-    ///
-    /// In `by_context_mode` the body mirrors `render_by_context` (same
-    /// 2-line header + data rows without a `from` column).
+    /// The text the search runs on. Each line must match the line that
+    /// `render_flat` or `render_by_context` draws, byte for byte, because
+    /// match offsets are applied to the drawn line. The separator row is
+    /// left empty here.
     pub fn searchable_body(&self) -> String {
-        // Column widths must mirror the render module exactly. The order is
-        // flags | name | value | from. `by_context_mode` omits `from`.
-        // Flags render as a single combined chip, e.g. `[SPO]`.
-        const FLAG_W: usize = 5;
-        const NAME_W: usize = 22;
-        const VALUE_W: usize = 22;
-        const FROM_W: usize = 18;
-
-        let chain = match &self.load {
-            ParameterContextLoad::Loaded(chain) => chain,
-            _ => return String::new(),
+        let ParameterContextLoad::Loaded(chain) = &self.load else {
+            return String::new();
         };
+        if self.show_used_by {
+            return String::new();
+        }
         let mut out = String::new();
         if self.by_context_mode {
             let Some(ctx) = chain.get(self.sidebar_index) else {
                 return String::new();
             };
-            // 2-line header matching render_by_context.
             out.push_str(&format!(
-                "{:<FLAG_W$} {:<NAME_W$} {:<VALUE_W$}\n",
+                "{:<FLAG_W$} {:<NAME_W$} {:<VALUE_W$}\n\n",
                 "flags", "name", "value"
             ));
-            out.push('\n'); // separator placeholder
             for entry in &ctx.parameters {
-                // Combined flag chip — by_context view only emits S and P.
-                let mut letters = String::new();
-                if entry.sensitive {
-                    letters.push('S');
-                }
-                if entry.provided {
-                    letters.push('P');
-                }
-                let mut flags = if letters.is_empty() {
-                    String::new()
-                } else {
-                    format!("[{letters}]")
-                };
-                while flags.chars().count() < FLAG_W {
-                    flags.push(' ');
-                }
-
-                let name = truncate_for_body(&entry.name, NAME_W);
-                let value = if entry.sensitive {
-                    truncate_for_body("(sensitive)", VALUE_W)
-                } else {
-                    truncate_for_body(entry.value.as_deref().unwrap_or("\u{2014}"), VALUE_W)
-                };
-                out.push_str(&format!("{flags} {name:<NAME_W$} {value:<VALUE_W$}\n"));
+                let flags = flag_chip(entry.sensitive, entry.provided, false, false);
+                let name = fit_cell(&entry.name, NAME_W);
+                let value = fit_cell(value_text(entry), VALUE_W);
+                out.push_str(&format!("{flags} {name} {value}\n"));
             }
-        } else {
-            let resolved = resolve(chain, self.preselect.as_deref());
-            // 2-line header matching render_flat.
-            out.push_str(&format!(
-                "{:<FLAG_W$} {:<NAME_W$} {:<VALUE_W$} {:<FROM_W$}\n",
-                "flags", "name", "value", "from"
-            ));
-            out.push('\n'); // separator placeholder
-            for row in &resolved {
-                // Combined flag chip in canonical order (S, P, O, !).
-                let mut letters = String::new();
-                if row.winner.sensitive {
-                    letters.push('S');
-                }
-                if row.winner.provided {
-                    letters.push('P');
-                }
-                if !row.shadowed.is_empty() && !row.unresolved {
-                    letters.push('O');
-                }
-                if row.unresolved {
-                    letters.push('!');
-                }
-                let mut flags = if letters.is_empty() {
-                    String::new()
-                } else {
-                    format!("[{letters}]")
-                };
-                while flags.chars().count() < FLAG_W {
-                    flags.push(' ');
-                }
-
-                let name = truncate_for_body(&row.winner.name, NAME_W);
-                let value = if row.winner.sensitive {
-                    truncate_for_body("(sensitive)", VALUE_W)
-                } else {
-                    truncate_for_body(row.winner.value.as_deref().unwrap_or("\u{2014}"), VALUE_W)
-                };
-                let from = if row.unresolved {
-                    truncate_for_body("\u{2014}", FROM_W)
-                } else {
-                    truncate_for_body(&row.winner_context, FROM_W)
-                };
-                out.push_str(&format!(
-                    "{flags} {name:<NAME_W$} {value:<VALUE_W$} {from:<FROM_W$}\n"
-                ));
-                if self.show_shadowed {
-                    for (shadowed_entry, shadowed_ctx) in &row.shadowed {
-                        let blank_flags = " ".repeat(FLAG_W);
-                        let sname = truncate_for_body(&shadowed_entry.name, NAME_W - 2);
-                        let svalue = if shadowed_entry.sensitive {
-                            truncate_for_body("(sensitive)", VALUE_W)
-                        } else {
-                            truncate_for_body(
-                                shadowed_entry.value.as_deref().unwrap_or("\u{2014}"),
-                                VALUE_W,
-                            )
-                        };
-                        let sfrom = truncate_for_body(shadowed_ctx, FROM_W);
-                        out.push_str(&format!(
-                            "{blank_flags}   {sname:<width$} {svalue:<VALUE_W$} {sfrom:<FROM_W$}\n",
-                            width = NAME_W - 2
-                        ));
-                    }
+            return out;
+        }
+        out.push_str(&format!(
+            "{:<FLAG_W$} {:<NAME_W$} {:<VALUE_W$} {:<FROM_W$}\n\n",
+            "flags", "name", "value", "from"
+        ));
+        for row in &resolve(chain, self.preselect.as_deref()) {
+            let flags = flag_chip(
+                row.winner.sensitive,
+                row.winner.provided,
+                !row.shadowed.is_empty() && !row.unresolved,
+                row.unresolved,
+            );
+            let name = fit_cell(&row.winner.name, NAME_W);
+            let value = fit_cell(value_text(&row.winner), VALUE_W);
+            let from = if row.unresolved {
+                "—"
+            } else {
+                &row.winner_context
+            };
+            let from = fit_cell(from, FROM_W);
+            out.push_str(&format!("{flags} {name} {value} {from}\n"));
+            if self.show_shadowed {
+                for (entry, ctx) in &row.shadowed {
+                    let name = fit_cell(&entry.name, NAME_W - 2);
+                    let value = fit_cell(value_text(entry), VALUE_W);
+                    let from = fit_cell(ctx, FROM_W);
+                    out.push_str(&format!("{:<FLAG_W$}   {name} {value} {from}\n", ""));
                 }
             }
         }
@@ -203,20 +161,37 @@ impl ParameterContextModalState {
     }
 }
 
-/// Truncate `s` to at most `max_chars` characters (char-count), appending
-/// `…` if cut. Mirrors the render-side `truncate_str` so that the byte
-/// offsets in `searchable_body` align with what `apply_search_highlights`
-/// reconstructs from the rendered spans.
-fn truncate_for_body(s: &str, max_chars: usize) -> String {
-    if max_chars == 0 {
-        return String::new();
-    }
-    let count = s.chars().count();
-    if count <= max_chars {
-        s.to_string()
+/// Flag column text, for example `[SO]`, padded to `FLAG_W`.
+fn flag_chip(sensitive: bool, provided: bool, overridden: bool, unresolved: bool) -> String {
+    let letters: String = [
+        (sensitive, 'S'),
+        (provided, 'P'),
+        (overridden, 'O'),
+        (unresolved, '!'),
+    ]
+    .into_iter()
+    .filter_map(|(on, letter)| on.then_some(letter))
+    .collect();
+    let chip = if letters.is_empty() {
+        letters
     } else {
-        let truncated: String = s.chars().take(max_chars.saturating_sub(1)).collect();
-        format!("{truncated}…")
+        format!("[{letters}]")
+    };
+    format!("{chip:<FLAG_W$}")
+}
+
+/// Fit a table cell to `cols` columns. The renderer uses it too, so match
+/// offsets in `searchable_body` line up with the drawn text.
+pub(crate) fn fit_cell(s: &str, cols: usize) -> String {
+    fit_to_width(&one_line(s), cols)
+}
+
+/// Value cell text: hidden when sensitive, `—` when unset.
+pub(crate) fn value_text(entry: &ParameterEntry) -> &str {
+    if entry.sensitive {
+        "(sensitive)"
+    } else {
+        entry.value.as_deref().unwrap_or("—")
     }
 }
 

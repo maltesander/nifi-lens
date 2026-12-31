@@ -1,6 +1,6 @@
 //! Integration: Tracer lineage happy path.
 //!
-//! Gated with `#[ignore]` — only runs via `./integration-tests/run.sh`
+//! Gated with `#[ignore]`, only runs via `./integration-tests/run.sh`
 //! which boots the Docker fixture. The test submits a lineage query for a
 //! flowfile from the `orders-pipeline/transform` processors, polls until the
 //! query finishes, asserts that at least one event is returned, then cleans
@@ -9,7 +9,7 @@
 use nifi_lens::client::events::{ProvenancePollResult, ProvenanceQuery};
 use nifi_lens::client::tracer::LineagePoll;
 use nifi_lens::client::{NifiClient, NodeKind};
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 
 #[path = "common/mod.rs"]
 mod common;
@@ -71,7 +71,6 @@ async fn integration_tracer_lineage_happy_path() {
                 username: username.clone(),
                 password: password.clone(),
             },
-            version_strategy: VersionStrategy::Closest,
             insecure_tls: false,
             ca_cert_path: Some(ca_path.clone().into()),
             proxied_entities_chain: None,
@@ -119,8 +118,8 @@ async fn integration_tracer_lineage_happy_path() {
         eprintln!("  provenance_query_id = {}", prov_handle.query_id);
 
         // 3. Poll the provenance query until finished to get a flowfile UUID.
-        let flowfile_uuid = {
-            let mut uuid: Option<String> = None;
+        let (flowfile_uuid, node) = {
+            let mut uuid: Option<(String, Option<String>)> = None;
             for attempt in 0..20 {
                 let poll = client
                     .poll_provenance_query(&prov_handle)
@@ -132,7 +131,8 @@ async fn integration_tracer_lineage_happy_path() {
                 match poll {
                     ProvenancePollResult::Finished { events, .. } => {
                         if let Some(event) = events.first() {
-                            uuid = Some(event.flow_file_uuid.clone());
+                            uuid =
+                                Some((event.flow_file_uuid.clone(), event.cluster_node_id.clone()));
                         }
                         break;
                     }
@@ -155,7 +155,7 @@ async fn integration_tracer_lineage_happy_path() {
 
         // 5. Submit a lineage query for the extracted flowfile UUID.
         let (query_id, cluster_node_id) = client
-            .submit_lineage(&flowfile_uuid)
+            .submit_lineage(&flowfile_uuid, node.as_deref())
             .await
             .unwrap_or_else(|e| panic!("submit_lineage on {version} failed: {e:?}"));
 

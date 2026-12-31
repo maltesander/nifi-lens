@@ -1,12 +1,11 @@
-//! Reporting Tasks modal — state, selection persistence, search.
-//!
-//! Layout / rendering live alongside but are added in Task 14+.
+//! Reporting Tasks modal: state, selection persistence, search.
+//! The renderer is `render/reporting_tasks_modal.rs`.
 
 use crate::client::{ReportingTaskRow, ReportingTasksSnapshot};
 use crate::widget::scroll::VerticalScrollState;
 use crate::widget::search::SearchState;
 
-/// Per-section row-cursor array size — matches the number of focusable
+/// Per-section row-cursor array size, matches the number of focusable
 /// detail sections (Properties, ValidationErrors, RecentBulletins).
 pub const MAX_DETAIL_SECTIONS: usize = 3;
 
@@ -14,7 +13,7 @@ pub const MAX_DETAIL_SECTIONS: usize = 3;
 /// index into `section_list(task)` and per-section row cursors.
 ///
 /// Indexed by **position in the filtered section list**, not by
-/// `DetailSection` value — when validation errors disappear, `rows[1]`
+/// `DetailSection` value, when validation errors disappear, `rows[1]`
 /// shifts meaning from "validation row" to "bulletin row". Mirrors
 /// browser's `DetailFocus`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -44,7 +43,6 @@ pub struct ReportingTasksModalState {
     /// same row position when the previously-selected id disappears.
     pub selected_ordinal: usize,
     pub list_scroll: VerticalScrollState,
-    pub detail_scroll: VerticalScrollState,
     pub focus: ModalFocus,
     pub search: SearchState,
     pub filtered_indices: Vec<usize>,
@@ -85,7 +83,7 @@ impl ReportingTasksModalState {
             return;
         }
 
-        // Id disappeared — fall back to same ordinal, clamped.
+        // Id disappeared: fall back to same ordinal, clamped.
         if self.filtered_indices.is_empty() {
             self.selected_id = None;
             self.selected_ordinal = 0;
@@ -134,14 +132,14 @@ impl ReportingTasksModalState {
 }
 
 /// Detects `#{name}` references in a NiFi property value (no import needed
-/// from the render module — inlined here so the state module stays
+/// from the render module, inlined here so the state module stays
 /// renderer-independent).
 pub fn contains_param_ref_raw(s: &str) -> bool {
     let bytes = s.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'#' && i + 1 < bytes.len() && bytes[i + 1] == b'#' {
-            // Escape: ##{...} — skip past the closing brace if present.
+            // Escape: ##{...}, skip past the closing brace if present.
             if i + 2 < bytes.len()
                 && bytes[i + 2] == b'{'
                 && let Some(close) = bytes[i + 3..].iter().position(|&b| b == b'}')

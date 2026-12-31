@@ -1,11 +1,11 @@
-//! deadletter/ — captures cloned copies of failed flowfiles from
+//! deadletter/: captures cloned copies of failed flowfiles from
 //! transform/UpdateRecord-fx-rate.
 //!
 //! Stages:
 //!   in-failed (input port)
 //!   LogAttribute-WARN (auto-terminate success)
 //!
-//! No parameter-context binding — pure logging consumer. Once the fx-rate
+//! No parameter-context binding: pure logging consumer. Once the fx-rate
 //! parameter is broken (after `break_::apply_break` runs), the fx-rate
 //! `:toNumber()` call throws and every flowfile routes to `failure`. The
 //! `failure` relationship is wired to two downstream connections (this
@@ -18,7 +18,7 @@
 //! bulletin visible on the bulletin board. The connection's queue retains
 //! the failed flowfiles for content-modal inspection.
 
-use nifi_rust_client::dynamic::DynamicClient;
+use nifi_rust_client::NifiClient;
 
 use crate::entities::{make_processor, props};
 use crate::error::Result;
@@ -32,7 +32,7 @@ pub struct DeadletterIds {
     pub in_port_id: String,
 }
 
-pub async fn seed(client: &DynamicClient, orders_pg_id: &str) -> Result<DeadletterIds> {
+pub async fn seed(client: &NifiClient, orders_pg_id: &str) -> Result<DeadletterIds> {
     tracing::info!("seeding orders-pipeline/deadletter");
 
     let pg_id = create_child_pg(client, orders_pg_id, "deadletter").await?;
@@ -65,7 +65,7 @@ pub async fn seed(client: &DynamicClient, orders_pg_id: &str) -> Result<Deadlett
 
     wait_for_valid(client, &log_id, "LogAttribute-WARN").await?;
     start_processor(client, &log_id).await?;
-    // in-failed input port intentionally not started here — orders::seed
+    // in-failed input port intentionally not started here: orders::seed
     // wires the parent-level connection and starts border ports.
 
     Ok(DeadletterIds { pg_id, in_port_id })

@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use nifi_lens::client::tracer::{ContentRender, ContentSide, TabularFormat};
 use nifi_lens::client::{NifiClient, NodeKind};
-use nifi_lens::config::{ResolvedAuth, ResolvedContext, VersionStrategy};
+use nifi_lens::config::{ResolvedAuth, ResolvedContext};
 use nifi_lens::error::NifiLensError;
 
 #[path = "common/mod.rs"]
@@ -31,7 +31,6 @@ async fn make_client(version: &str, username: &str, password: &str, ca_path: &st
             username: username.to_string(),
             password: password.to_string(),
         },
-        version_strategy: VersionStrategy::Closest,
         insecure_tls: false,
         ca_cert_path: Some(ca_path.into()),
         proxied_entities_chain: None,
@@ -102,7 +101,7 @@ async fn wait_for_tabular_event(
         let snap = match client.latest_events(component_id, 20).await {
             Ok(s) => s,
             Err(NifiLensError::LatestProvenanceEventsFailed { .. }) => {
-                eprintln!("  latest_events error for {label} on {version} — skipping");
+                eprintln!("  latest_events error for {label} on {version}, skipping");
                 return None;
             }
             Err(other) => panic!("latest_events for {label} on {version} failed: {other:?}"),
@@ -113,13 +112,18 @@ async fn wait_for_tabular_event(
         // Scan all returned events for one with matching tabular output.
         for ev in &snap.events {
             let render = match client
-                .provenance_content(ev.event_id, ContentSide::Output, None)
+                .provenance_content(
+                    ev.event_id,
+                    ev.cluster_node_id.as_deref(),
+                    ContentSide::Output,
+                    None,
+                )
                 .await
             {
                 Ok(s) => s.render,
                 Err(NifiLensError::ProvenanceContentFetchFailed { .. }) => {
                     eprintln!(
-                        "  event_id={} content GC'd or unavailable — skipping",
+                        "  event_id={} content GC'd or unavailable, skipping",
                         ev.event_id
                     );
                     continue;
@@ -141,7 +145,7 @@ async fn wait_for_tabular_event(
                 }
                 other => {
                     eprintln!(
-                        "  event_id={} output is {:?} — skipping",
+                        "  event_id={} output is {:?}, skipping",
                         ev.event_id,
                         discriminant_label(other)
                     );
@@ -151,7 +155,7 @@ async fn wait_for_tabular_event(
 
         if std::time::Instant::now() >= deadline {
             eprintln!(
-                "  no {} output found after 2 min on {version} — skipping",
+                "  no {} output found after 2 min on {version}, skipping",
                 expected_format.label()
             );
             return None;
@@ -198,7 +202,7 @@ async fn parquet_event_decodes_to_tabular_on_each_version() {
             Some(id) => id,
             None => {
                 eprintln!(
-                    "  UpdateRecord-parquet-tag not found in orders-pipeline/sink-us on {version} — skipping"
+                    "  UpdateRecord-parquet-tag not found in orders-pipeline/sink-us on {version}, skipping"
                 );
                 continue;
             }
@@ -272,7 +276,7 @@ async fn avro_event_decodes_to_tabular_on_each_version() {
             Some(id) => id,
             None => {
                 eprintln!(
-                    "  UpdateRecord-avro-tag not found in orders-pipeline/sink-apac on {version} — skipping"
+                    "  UpdateRecord-avro-tag not found in orders-pipeline/sink-apac on {version}, skipping"
                 );
                 continue;
             }

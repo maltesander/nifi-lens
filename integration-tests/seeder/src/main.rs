@@ -64,7 +64,7 @@ async fn run(args: Args) -> Result<(), SeederError> {
     check_context_allowlisted(&args.context)?;
 
     // Construct a minimal nifi-lens Args so we can reuse its config loader
-    // verbatim — same parsing, same env-var resolution, same error types.
+    // verbatim, same parsing, same env-var resolution, same error types.
     let lens_args = nifi_lens::cli::Args {
         config: Some(args.config.clone()),
         context: Some(args.context.clone()),
@@ -118,8 +118,8 @@ async fn run(args: Args) -> Result<(), SeederError> {
 /// Polls `/flow/cluster/summary` until the deployment is fully ready.
 ///
 /// Earlier iterations of this gate tried to whack-a-mole the various
-/// transient 4xx/5xx responses NiFi emits during cluster startup —
-/// "is initializing", "Cannot replicate", "no nodes are connected" —
+/// transient 4xx/5xx responses NiFi emits during cluster startup
+/// ("is initializing", "Cannot replicate", "no nodes are connected"),
 /// each on a different status code. `/flow/cluster/summary` collapses
 /// that into one deterministic signal:
 ///
