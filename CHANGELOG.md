@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The first release with binaries and Homebrew since 0.11.0. The program is the
+same as 0.12.0, see there for all changes.
+
+### Changed
+
+- Releases go to crates.io last, after all builds and checks have passed.
+
+### Fixed
+
+- 0.12.0 and 0.12.1 were only published on crates.io, without binaries and
+  without a Homebrew update.
+
 ## [0.12.1] - 2026-12-31
 
 ### Fixed
