@@ -22,3 +22,7 @@ install-updater = false
 # Contents:write on the tap repo.
 tap = "maltesander/homebrew-tap"
 publish-jobs = ["homebrew"]
+
+# GitHub no longer offers macos-14, the default of this dist version.
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15"

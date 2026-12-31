@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The release build for Apple Silicon Macs, which stopped the binaries and the
+  Homebrew update of 0.12.0. The program is the same as 0.12.0.
+
 ## [0.12.0] - 2026-12-31
 
 ### Added
