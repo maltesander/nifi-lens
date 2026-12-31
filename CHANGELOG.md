@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-31
+
 The first release with binaries and Homebrew since 0.11.0. The program is the
 same as 0.12.0, see there for all changes.
 
@@ -820,7 +822,8 @@ that landed in this tag.
   drill-in, processor thread leaderboard, and queue time-to-full
   predictions are known unshipped polish items.
 
-[Unreleased]: https://github.com/maltesander/nifi-lens/compare/v0.12.1...HEAD
+[Unreleased]: https://github.com/maltesander/nifi-lens/compare/v0.12.2...HEAD
+[0.12.2]: https://github.com/maltesander/nifi-lens/releases/tag/v0.12.2
 [0.12.1]: https://github.com/maltesander/nifi-lens/releases/tag/v0.12.1
 [0.12.0]: https://github.com/maltesander/nifi-lens/releases/tag/v0.12.0
 [0.11.0]: https://github.com/maltesander/nifi-lens/releases/tag/v0.11.0

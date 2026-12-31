@@ -2259,7 +2259,7 @@ dependencies = [
 
 [[package]]
 name = "nifi-lens"
-version = "0.12.1"
+version = "0.12.2"
 dependencies = [
  "apache-avro",
  "arboard",
