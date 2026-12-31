@@ -7,7 +7,87 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.11.0] — 2026-06-23
+### Added
+
+- Events searches and watches all cluster nodes. Before, it only showed the
+  events of one node.
+- `KEYBINDINGS.md` lists all keys, and `integration-tests/README.md` explains
+  the test fixture. The README is much shorter.
+- A warning in the log for contexts with an `http://` URL.
+
+### Changed
+
+- Updated `nifi-rust-client` to 0.19, which knows NiFi up to 2.13.0, and all
+  other dependencies. Releases are now tested with NiFi 2.6.0 and 2.13.0.
+- The minimum Rust version is now 1.89.
+- `version_strategy` in a context has no effect anymore. Old config files still
+  load, with a warning in the log.
+- Durations in the config accept hours, minutes, seconds and smaller units.
+  Days, such as `"1d"`, are no longer accepted.
+- A size with an unknown unit, such as `"64MB"`, is now an error. Before, the
+  default was used without a message.
+- Polling intervals below 500 ms are raised to 500 ms, and all intervals are
+  checked for unusual values.
+- Paste is now `Ctrl+V` and cut `Ctrl+X` in text inputs, so `v` and `x` can be
+  typed. `q` can be typed in every text input.
+- `Shift+←` also goes back after jumps to Events, Bulletins and Tracer.
+- Help lists the keys of every window, and the hints only show keys that work.
+- Saving content no longer replaces an existing file. On Linux and macOS only
+  you can read the new file.
+- `NIFILENS_LOG` and `RUST_LOG` accept full filters, such as
+  `nifi_lens=debug,nifi_rust_client=info`.
+
+### Removed
+
+- `[tracer] modal_streaming_ceiling`, deprecated since 0.7. Use
+  `[tracer.ceiling] text`.
+
+### Fixed
+
+- The diff in the content viewer was very slow, up to many seconds for 2 MB of
+  JSON. It ran on the raw content first and again after formatting. Now it runs
+  once, on the formatted content, and takes at most about half a second.
+- The content viewer shows `loading content…` or `decoding…` instead of
+  `<empty>` while it works, and the first line of every change in the diff.
+- The app could stop responding for good when many updates arrived at once.
+- Switching the context no longer shows late data of the old cluster.
+- Events watch: pause now stops the requests, a paused watch stays paused when
+  the tab changes, and resuming continues where it stopped.
+- Several crashes and dead keys, such as a crash when a focused Browser section
+  disappeared, and `c` and `r` in the Access windows.
+- `Esc` now leaves the watch mode of Events, and asks first when there are
+  matches. The selected event stays selected when new matches arrive.
+- Bulletins keeps the selected bulletin when paused, filtered or updated.
+- The flowfile attributes window scrolls, and the selected action stays visible
+  in the action history.
+- The search in the reporting tasks filters while you type.
+- The app quits when its terminal is gone. Before, it used a full CPU core.
+- Tracer, on a cluster: event details and content could belong to another event,
+  because each node counts its own event ids. Lineage now includes the events of
+  all nodes.
+- Bulletins of a cluster node could be missing, and all new ones after a restart
+  of NiFi.
+- The config template had `ca_cert_path`, `insecure_tls` and the proxy options in
+  a place where they had no effect.
+- Switching the context skipped the checks of the TLS and proxy options, and
+  waited for slow requests of the old context. Server-side queries of the old
+  context are now deleted there.
+- An invalid proxy URL is an error. Before, the connection was made without the
+  proxy.
+- Connecting to a server that does not answer fails after 10 seconds.
+- An untrusted server certificate now shows the hint about `ca_cert_path`.
+- `[events] watch_retry_max` had no effect.
+- Avro content that is cut at the limit shows its complete records, and text cut
+  inside a character is no longer shown as hex.
+- Status history is in the right order across New Year.
+
+### Security
+
+- Passwords, tokens and client keys no longer appear in debug output, and config
+  errors no longer quote the line with the problem.
+- Control characters in server errors are not sent to the terminal at startup.
+
+## [0.11.0] - 2026-06-23
 
 ### Changed
 
@@ -15,7 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **NiFi 2.10.0**. The integration-test ceiling moves from 2.9.0 to
   2.10.0; the floor stays pinned at 2.6.0.
 
-## [0.10.0] — 2026-05-07
+## [0.10.0] - 2026-05-07
 
 ### Added
 
@@ -58,7 +138,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Hint bar pins `?` help in the right cluster** alongside the
   version. Previously it lived at the tail of the dynamic hint list
   and was the first thing to fall off when truncating on narrow
-  terminals — exactly the wrong outcome for the discoverability
+  terminals: exactly the wrong outcome for the discoverability
   anchor. The pinned slot now reads `? help · nifi-lens vX.Y.Z` and
   survives any width below which the dynamic hints collapse to `…`.
 - **Status bar refresh-age glyph turns yellow at 60 s and red at 5 min**
@@ -70,7 +150,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Fuzzy-find empty state names the active filter** instead of a
   generic "no matches". `:drift` with no hits now reads
   `no PGs with drift`, `:stale` reads `no stale PGs`, `:proc` reads
-  `no processors in this cluster`, etc. — so the user can tell
+  `no processors in this cluster`, etc., so the user can tell
   whether their filter typo'd or the cluster genuinely has none.
 - **Reporting tasks visibility on Overview**: a Components-panel row showing
   `running / stopped / invalid` counts plus a `t`-launched master-detail
@@ -104,7 +184,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   files are pruned at startup to keep the most recent 14, capping
   on-disk growth.
 
-## [0.9.0] — 2026-04-30
+## [0.9.0] - 2026-04-30
 
 ### Added
 
@@ -115,7 +195,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Overview Components panel (`Remote PGs` row with TRANSMIT / NOT-TX
   counts), fuzzy-find (`:rpg` filter alias), Bulletins → Browser jump,
   action-history modal (`a`), and version-control diff modal.
-- Browser queue listing panel — selecting a queued connection in the
+- Browser queue listing panel: selecting a queued connection in the
   Browser tab now lists up to 100 flowfiles inline, with per-row
   chords: `i` peek attributes, `t` trace lineage in Tracer, `c` copy
   UUID, `/` filter by filename, `r` refresh.
@@ -131,7 +211,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   out flowfiles, task time or queued count) backed by NiFi's
   `/flow/{type}/{id}/status/history`. Selection-scoped periodic
   worker; default 30 s cadence configurable via
-  `[polling.cluster] status_history`. Responsive — suppressed below
+  `[polling.cluster] status_history`. Responsive: suppressed below
   24 cells of identity-inner width so narrow terminals keep the
   identity panel readable.
 
@@ -148,7 +228,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pretty-print pass runs once off-thread (`spawn_blocking`) when the
   side is fully loaded. The reformatter switches from a
   `serde_json::Value` round-trip to a streaming `serde_transcode`
-  pipeline, eliminating the per-object allocation pass — roughly 3×
+  pipeline, eliminating the per-object allocation pass: roughly 3×
   faster in release, much wider in debug. **Object key order is now
   preserved** (the `Value`-based path alphabetised through `BTreeMap`).
 - Integration test fixture reworked into a single `orders-pipeline`
@@ -160,7 +240,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fixtures retained where state encoding requires it
   (invalid, backpressure, versioned-clean, versioned-modified).
 
-## [0.8.1] — 2026-04-27
+## [0.8.1] - 2026-04-27
 
 ### Fixed
 
@@ -170,7 +250,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`\a`, `\x86_64`, …). Fixed upstream in `nifi-rust-client` 0.11.1; this
   release bumps the dependency to pick it up.
 
-## [0.8.0] — 2026-04-27
+## [0.8.0] - 2026-04-27
 
 ### Added
 
@@ -221,7 +301,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `:modified`, `:syncerr` (PG-only).
 - New `[polling.cluster] version_control` configuration key (default
   `30s`); subscriber-gated to Browser.
-- Browser: Parameter Context modal — open via `p` on any PG (incl.
+- Browser: Parameter Context modal: open via `p` on any PG (incl.
   root). Walks the inheritance chain, renders resolved parameters with
   override / sensitive / provided / unresolved flags, surfaces
   reverse-lookup ("Used by N PGs"), and adds `→` cross-links from
@@ -233,7 +313,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`--allow-writes` CLI flag is hidden from `--help`.** The flag is
   still parsed (and still rejected at startup with a "writes not
-  implemented" error), but no longer surfaces in `--help` output —
+  implemented" error), but no longer surfaces in `--help` output,
   removes a frequent footgun for users who think writes are
   configurable in v0.1.
 - **AppEvent channel saturation watchdog**: a 1 Hz background task
@@ -280,22 +360,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Status-line `info` and `warning` banners now auto-clear on the next
   input event so transient toasts (e.g. `copied: …`,
   `clipboard: no display`) do not linger after the user has moved on.
-  `error` banners stay sticky — they may carry detail to expand and
+  `error` banners stay sticky. They may carry detail to expand and
   must be acknowledged with `Esc`.
 - Pressing `m` on a non-versioned Browser selection is now a silent
   no-op. The verb is grayed out in the hint bar, but the keymap still
   dispatched it, surfacing a sticky `not under version control`
   warning banner that could only be cleared with `Esc`.
 
-## [0.7.0] — 2026-04-24
+## [0.7.0] - 2026-04-24
 
 ### Added
 
 - **Tracer**: full-screen content viewer modal (`i`) with Input /
   Output / Diff tabs, streaming fetch, colored unified diff,
   change navigation (`Ctrl+↓` / `Ctrl+↑`) that steps through every
-  individual change — including dense bodies like CSV where every
-  row changed — and a `· N changes` count on the header's sizes
+  individual change, including dense bodies like CSV where every
+  row changed, and a `· N changes` count on the header's sizes
   line. Bulletins-style search primitives are shared via
   `src/widget/search.rs`.
 - **Config**: `[tracer] modal_streaming_ceiling` (default `4MiB`,
@@ -315,7 +395,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Avro↔Avro comparisons; Parquet↔Avro shows a Mime mismatch.
 - **Overview**: per-node TLS certificate expiry now surfaced on the
   Nodes list as a trailing chip (always shown: red/bold for
-  expired or `<7d`, yellow for `7–30d`, muted grey when healthy at
+  expired or `<7d`, yellow for `7-30d`, muted grey when healthy at
   `≥30d`; quiet only when data is missing) and in the node detail
   modal as a full chain with per-entry `not_after`. Standalone
   NiFi falls back to probing the context URL's host+port; HTTP-
@@ -374,7 +454,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 [rustsec-0104]: https://rustsec.org/advisories/RUSTSEC-2026-0104
 
-## [0.6.0] — 2026-04-21
+## [0.6.0] - 2026-04-21
 
 ### Added
 
@@ -394,11 +474,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of yellow, so the severity column is the only color signal
   on each row.
 - **Bulletins**: `1`/`2`/`3` severity hints no longer appear in the
-  status-bar hint strip — the `[E n] [W n] [I n]` filter chips already
+  status-bar hint strip. The `[E n] [W n] [I n]` filter chips already
   surface both the shortcut and the filter state. Still documented in
   `?` help.
 
-## [0.5.0] — 2026-04-18
+## [0.5.0] - 2026-04-18
 
 ### Changed
 
@@ -406,14 +486,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   single `ClusterStore` (seven per-endpoint fetchers), replacing the
   per-view worker polls that Overview, Browser, and Bulletins used to
   run. Overview and Browser now share a single `root_pg_status`,
-  `controller_services`, and per-PG `connections_by_pg` fetch — load
+  `controller_services`, and per-PG `connections_by_pg` fetch: load
   reduction is proportional to the number of tabs that previously
   duplicated these polls.
 - Polling cadences adapt to measured latency (up to `max_interval`,
   default `60s`) and are jittered by ±`jitter_percent/100` (default
   20%) to avoid synchronized bursts across endpoints.
 - Three expensive endpoints (`root_pg_status`, `controller_services`,
-  `connections_by_pg`) park when no view subscribes to them — i.e.
+  `connections_by_pg`) park when no view subscribes to them, i.e.
   while neither Overview nor Browser is the active tab.
 - **Overview**: top panel renamed from `Processors` to `Components` and
   expanded into a three-row table (process groups, processors,
@@ -444,10 +524,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- Per-view Overview, Browser, and Bulletins worker tasks — replaced by
+- Per-view Overview, Browser, and Bulletins worker tasks: replaced by
   `ClusterStore` fetchers and `redraw_*` reducers driven off
   `AppEvent::ClusterChanged`.
-- Sysdiag nodewise → aggregate fallback banner — the transition is now
+- Sysdiag nodewise → aggregate fallback banner: the transition is now
   logged to `nifilens.log` rather than surfaced in the TUI. Monitor the
   log if you run mixed-version fleets.
 
@@ -466,7 +546,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is no back-compat shim: `config.toml` files that still use the old
   sections will fail to parse.
 
-## [0.4.0] — 2026-04-17
+## [0.4.0] - 2026-04-17
 
 ### Added
 
@@ -518,7 +598,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pretty_printed: bool` flag, replacing the separate `pretty: String`
   field.
 
-## [0.3.0] — 2026-04-15
+## [0.3.0] - 2026-04-15
 
 ### Added
 
@@ -550,11 +630,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rows now respect the `[timestamps] timezone` setting instead of always
   showing UTC.
 
-## [0.2.0] — 2026-04-15
+## [0.2.0] - 2026-04-15
 
 ### Changed
 
-- **Keybinding consolidation — all views.** FuzzyFind moves from `f` to
+- **Keybinding consolidation. All views.** FuzzyFind moves from `f` to
   `Shift+F`. Bulletins: CycleGroupBy `g` → `Shift+G`, TogglePause `p` →
   `Shift+P`, MuteSource `m` → `Shift+M`, ClearFilters `Shift+C` →
   `Shift+R`. Events: all filter-field edit keys move to Shift variants
@@ -568,24 +648,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   available the new JumpMenu modal opens (see Added).
 - **Tab / Shift+Tab cycle panes within each view.** All tabs (Overview,
   Browser, Events, Tracer) now use Tab/Shift+Tab for intra-view pane focus
-  cycling. Tab-bar switching stays on F1–F5 exclusively.
+  cycling. Tab-bar switching stays on F1-F5 exclusively.
 
 ### Added
 
 - **`v` = paste, `x` = cut** from the system clipboard in every text-input
   field (Bulletins `/` search, Events filter fields, Tracer UUID entry).
-- **JumpMenu modal** — `g` opens a scrollable, keyboard-navigable list of
+- **JumpMenu modal**: `g` opens a scrollable, keyboard-navigable list of
   context-sensitive cross-tab destinations. `↑`/`↓` move the selection,
   `Enter` confirms, `Esc` cancels. Fires immediately when only one
   destination is reachable.
-- **Overview interactive panels** — Nodes, Queues, and Noisy panels are
+- **Overview interactive panels**: Nodes, Queues, and Noisy panels are
   now focusable `Table` widgets with row selection, scroll-to-cursor, and
   thick-border focus indicators. Tab/Shift+Tab cycles focus between panels.
-- **Overview node detail popup** — `Enter` on a selected node row opens a
+- **Overview node detail popup**: `Enter` on a selected node row opens a
   two-pane modal with heap/load/threads/uptime summary on the left and GC
   collector table + per-type repository utilization with fill bars on the
   right.
-- **Tracer timeline enriched** — lineage rows now show component type and
+- **Tracer timeline enriched**: lineage rows now show component type and
   per-event detail hints alongside the existing timestamp and event-type
   columns.
 - **Bulletins `c`** copies the selected row's raw message to the clipboard.
@@ -608,14 +688,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and
   [RUSTSEC-2026-0099](https://rustsec.org/advisories/RUSTSEC-2026-0099)).
 
-## [0.1.0] — 2026-04-14
+## [0.1.0] - 2026-04-14
 
 Initial public release. Condensed summary of the development phases
 that landed in this tag.
 
 ### Added
 
-- **Five tabs** — Overview (cluster health dashboard with sparkline,
+- **Five tabs**: Overview (cluster health dashboard with sparkline,
   queue / repository fill, per-node heap/GC/load, noisiest components),
   Bulletins (live cluster-wide tail with severity / source dedup and
   per-source mute), Browser (PG tree with per-node detail panes for
@@ -624,38 +704,38 @@ that landed in this tag.
   provenance search with filter bar, result detail pane), Tracer (paste
   a flowfile UUID → lineage timeline → tabbed Attributes / Input /
   Output detail with content preview and save).
-- **Multi-cluster** — kubeconfig-style `~/.config/nifilens/config.toml`
+- **Multi-cluster**: kubeconfig-style `~/.config/nifilens/config.toml`
   with `[[contexts]]`, `current_context`, `Shift+K` to switch at
   runtime. `0600` permission enforcement.
-- **Auth variants** — `[contexts.auth]` sub-table with `type =
+- **Auth variants**: `[contexts.auth]` sub-table with `type =
   password | token | mtls`; `password_env` / `token_env` env-var
   indirection; `proxied_entities_chain` for proxy deployments.
-- **TLS** — system trust store by default; optional per-context
+- **TLS**: system trust store by default; optional per-context
   `ca_cert_path` PEM; `insecure_tls = true` with a loud warning.
-- **CLI** — `clap` derive with `--config`, `--context`, `--debug`,
+- **CLI**: `clap` derive with `--config`, `--context`, `--debug`,
   `--log-level`, `--no-color`, `--allow-writes` (reserved). Subcommands:
   `config init`, `config validate`, `version`.
-- **Input layer** — typed action enums (`FocusAction`, `HistoryAction`,
+- **Input layer**: typed action enums (`FocusAction`, `HistoryAction`,
   `TabAction`, `AppAction`, per-view `ViewVerb`) plus a shared `Verb`
   trait. Hint bar and help modal are both generated from `Verb`, so
   adding a keybinding updates both surfaces.
-- **Cross-tab navigation** — `g` opens a context-sensitive jump menu;
+- **Cross-tab navigation**: `g` opens a context-sensitive jump menu;
   `Enter` on a Bulletins / Events row lands on the matching component;
   `t` on a row traces it; arena cross-links decorate detail rows with
   a trailing `→`. Tab history via `Shift+←` / `Shift+→` with selection
   restore.
-- **Fuzzy find** — global `Shift+F` modal, nucleo-backed, kind · name ·
+- **Fuzzy find**: global `Shift+F` modal, nucleo-backed, kind · name ·
   path · state columns with highlighted matches.
-- **Bulletins ring buffer** — configurable via `[bulletins] ring_size`
+- **Bulletins ring buffer**: configurable via `[bulletins] ring_size`
   (default 5000; 100..=100_000). Dedup by `(source_id, message_stem)`
   with dynamic `[...]` normalization collapses repeat errors into a
   single `×N` row.
-- **Configurable poll cadences** — `[polling.cluster]` per-endpoint
+- **Configurable poll cadences**: `[polling.cluster]` per-endpoint
   humantime values (`"10s"`, `"750ms"`). Adaptive scaling up to
   `max_interval` and ±`jitter_percent` jitter.
-- **`[ui]` config** — `timestamp_format` (`short` / `iso` / `human`),
+- **`[ui]` config**: `timestamp_format` (`short` / `iso` / `human`),
   `timestamp_tz` (`utc` / `local`).
-- **Visual language** — project-wide bordered-box via
+- **Visual language**: project-wide bordered-box via
   `widget::panel::Panel`; focused panels flip to thick borders in the
   accent color. `widget::severity` / `widget::run_icon` / `widget::gauge`
   centralize severity labels, run-state glyphs, and fill / spark bars.
@@ -663,10 +743,10 @@ that landed in this tag.
   (`Deref` / `DerefMut`) with typed snapshot helpers for the seven
   endpoints the UI needs; clustered-NiFi `clusterNodeId` pinned at
   login.
-- **Central `ClusterStore`** — owns all periodic fetchers (one task per
+- **Central `ClusterStore`**: owns all periodic fetchers (one task per
   endpoint), subscriber-gated for expensive endpoints, snapshot
   mutation only on the UI task. Views subscribe; no per-view pollers.
-- **Per-tab `WorkerRegistry`** — on-demand detail fetches swap with
+- **Per-tab `WorkerRegistry`**: on-demand detail fetches swap with
   tab activation / exit.
 - **Rotating logging** via `tracing-subscriber` + `tracing-appender` to
   `$XDG_STATE_HOME/nifilens/nifilens.log`; env-filter priority chain
@@ -674,16 +754,16 @@ that landed in this tag.
   `StderrToggle` suppresses stderr output while raw mode is active.
 - **TerminalGuard** RAII wrapper + panic hook so the terminal always
   restores cleanly before `color_eyre` prints.
-- **Error banners** — transient status-line banners with expandable
+- **Error banners**: transient status-line banners with expandable
   detail modal; never writes to stdout / stderr while the TUI is
   active.
-- **`Intent` pipeline** — enum with read + write variants. Write
+- **`Intent` pipeline**: enum with read + write variants. Write
   intents unconditionally refuse without `--allow-writes` (reserved
   for v2).
 - **Crate is lib + bin.** `src/lib.rs` holds every module; `src/main.rs`
   is a thin `nifi_lens::run()` wrapper. Integration tests link against
   the library.
-- **Multi-version integration fixture** — `integration-tests/run.sh`
+- **Multi-version integration fixture**: `integration-tests/run.sh`
   boots NiFi 2.6.0 (floor) and 2.9.0 (2-node cluster), seeds both via
   `nifilens-fixture-seeder`, runs the `#[ignore]`-gated suite, tears
   down. Versions driven from a single `versions.toml` source of truth
@@ -695,15 +775,15 @@ that landed in this tag.
 
 - **MSRV raised to 1.88** (from 1.85) for `time >= 0.3.47`
   ([RUSTSEC-2026-0009](https://rustsec.org/advisories/RUSTSEC-2026-0009)).
-- **`nifi-rust-client`** tracked from 0.5 → 0.10.1 over the release —
+- **`nifi-rust-client`** tracked from 0.5 → 0.10.1 over the release,
   API surface flattened, `traits` module gone, typed provenance
   content bodies, NiFi 2.9.0 support, `clusterNodeId` handling.
 - **Row navigation** standardized on `↑`/`↓` + `Home`/`End`. No view
   binds bare `j`, `k`, `[`, or `]`; regression tests enforce this.
-- **Keybinding convention** — bare lowercase for view-local, bare
+- **Keybinding convention**: bare lowercase for view-local, bare
   capital for app-wide, `Ctrl` reserved for quit + text-input helpers.
 - **`deny.toml`** allows `BSL-1.0` (arboard transitive) and ignores
-  `RUSTSEC-2024-0436` (unmaintained `paste` transitive via ratatui —
+  `RUSTSEC-2024-0436` (unmaintained `paste` transitive via ratatui,
   no safe upgrade available).
 
 ### Security
