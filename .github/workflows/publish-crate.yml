@@ -1,13 +1,16 @@
 name: Publish to crates.io
 
-# Binary artifacts and the GitHub Release itself are owned by cargo-dist
-# (`.github/workflows/release.yml`). This workflow handles only the crates.io
-# publication path: pre-publish quality gates, then `cargo publish`.
+# Called by release.yml (`publish-jobs` in dist-workspace.toml) after all builds
+# passed and the GitHub Release exists, because a version on crates.io cannot be
+# taken back.
 
 on:
-  push:
-    tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_call:
+    inputs:
+      plan:
+        description: The release plan of cargo-dist
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -17,45 +20,9 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
-  test:
-    name: Test before publish
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2
-        with:
-          components: clippy, rustfmt
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: Verify tag matches Cargo.toml version
-        run: |
-          tag_version="${GITHUB_REF_NAME#v}"
-          cargo_version=$(cargo metadata --format-version 1 --no-deps \
-            | jq -r '.packages[] | select(.name == "nifi-lens") | .version')
-          if [ "$tag_version" != "$cargo_version" ]; then
-            echo "::error::Tag version ($tag_version) does not match Cargo.toml version ($cargo_version)"
-            exit 1
-          fi
-
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - run: cargo test --workspace --all-features
-      - run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
-
-      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
-        with:
-          tool: cargo-deny
-      - run: cargo deny check
-
-      - name: Verify packaging
-        run: cargo package
-
   publish:
     name: Publish to crates.io
     runs-on: ubuntu-latest
-    needs: test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2

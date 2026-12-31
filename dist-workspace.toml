@@ -21,7 +21,13 @@ install-updater = false
 # every release. Requires a HOMEBREW_TAP_TOKEN secret on this repo with
 # Contents:write on the tap repo.
 tap = "maltesander/homebrew-tap"
-publish-jobs = ["homebrew"]
+# Runs next to the builds. If it fails, nothing is released. Do not use
+# `plan-jobs`: a failure there skips the builds, and dist releases anyway.
+local-artifacts-jobs = ["./release-checks"]
+# Run last, after all builds. crates.io cannot be undone.
+publish-jobs = ["homebrew", "./publish-crate"]
+# Both only read this repository.
+github-custom-job-permissions = { "release-checks" = { contents = "read" }, "publish-crate" = { contents = "read" } }
 
 # GitHub no longer offers macos-14, the default of this dist version.
 [dist.github-custom-runners]

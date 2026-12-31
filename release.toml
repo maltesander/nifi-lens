@@ -2,7 +2,7 @@
 #
 # cargo-release is dry-run by default; --execute is required to mutate state.
 # Publication to crates.io is deliberately disabled here. It happens in
-# .github/workflows/publish-crate.yml after the tag is pushed, so the registry
+# .github/workflows/publish-crate.yml at the end of the release workflow, so the registry
 # token stays in GitHub.
 
 publish = false
